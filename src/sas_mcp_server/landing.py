@@ -38,6 +38,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from starlette.responses import HTMLResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -684,6 +685,8 @@ def render_page(facts: ServerFacts, *, nonce: str) -> str:
   <a href="{REPO_URL}" rel="noopener">sassoftware/sas-mcp-server</a> on GitHub.</p>
   <p>Administrators: this page shows only the deployment's configuration and tool catalogue, never user data.
   Set <code>MCP_LANDING_PAGE=false</code> to switch it off and return the plain 401 to browsers.</p>
+  <p>Setting up another deployment? The <a href="{_e(_config_path(facts.mcp_url))}">configuration builder</a>
+  writes its <code>.env</code>, Helm values or client entry.</p>
 </footer>
 </main>
 <script nonce="{nonce}">{_JS}</script>
@@ -693,6 +696,12 @@ def render_page(facts: ServerFacts, *, nonce: str) -> str:
 
 
 # --- middleware --------------------------------------------------------------
+
+
+def _config_path(mcp_url: str) -> str:
+    """The configuration builder's path, next to the MCP endpoint. A path, not a
+    full URL, so it works however the browser reached this page."""
+    return urlsplit(mcp_url).path.rstrip("/") + "/config"
 
 
 def _route_path(scope: Scope) -> str:
