@@ -123,6 +123,7 @@ footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
   const SETTINGS = DATA.settings;
   const BY = Object.fromEntries(SETTINGS.map((s) => [s.name, s]));
   const TIERS = DATA.tiers;
+  const ALWAYS = DATA.always;
   const ALL_TIERS = TIERS.map((t) => t.number);
 
   const PRESETS = [
@@ -193,6 +194,8 @@ footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
     // Tier 8's only tool is Tier 0's execute_sas_code; with both on it is offered once.
     const t8 = TIERS.find((t) => t.number === 8);
     if (on.has(0) && on.has(8) && t8) n -= ro ? t8.readOnly : t8.tools;
+    // server_status comes with every selection; it is counted in Tier 0.
+    if (!on.has(0) && ALWAYS) n += ro ? ALWAYS.readOnly : ALWAYS.tools;
     return n;
   }
 

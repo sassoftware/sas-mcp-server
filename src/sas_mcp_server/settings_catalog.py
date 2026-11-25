@@ -124,6 +124,14 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MCP_READ_ONLY", G_TOOLS, "bool", "false",
             "Offer only the tools that neither change anything nor start work in Viya.",
             helm="server.readOnly"),
+    Setting("MCP_EXPECT_HOST", G_TOOLS, "text", "",
+            "The SAS Viya host this server should reach, such as viya.example.com. When VIYA_ENDPOINT points "
+            "elsewhere, tools that write or run code refuse and read tools keep working. Set it from a different "
+            "source than VIYA_ENDPOINT.",
+            advanced=True),
+    Setting("MCP_PROFILE", G_TOOLS, "text", "",
+            "Name of the environment profile that started the server. Only server_status reports it.",
+            advanced=True),
     Setting("MCP_SERVER_NAME", G_TOOLS, "text", "SAS Viya Execution MCP Server",
             "The name clients show for this server. Give each deployment its own.", helm="server.name"),
     Setting("ALLOW_LOCAL_FILE_UPLOAD", G_TOOLS, "bool", "true",

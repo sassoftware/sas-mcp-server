@@ -211,6 +211,31 @@ def test_tier_counts_match_a_full_registration():
     assert sum(t["tools"] for t in tiers) - tier8 == asyncio.run(count())
 
 
+def test_tools_every_selection_gets_are_counted_once():
+    """server_status comes with any MCP_TIERS selection but is filed under Tier 0."""
+    import asyncio
+
+    from fastmcp import Client, FastMCP
+
+    from sas_mcp_server.tools import register_tools
+
+    always = config_builder.always_registered()
+    assert always["names"] == ["server_status"]
+    tier3 = next(t for t in tier_summary() if t["number"] == 3)
+
+    async def count() -> int:
+        mcp = FastMCP("tier-3")
+
+        async def tok(ctx):
+            return ""
+
+        register_tools(mcp, tok, tiers=[3], read_only=False, apps=False)
+        async with Client(mcp) as client:
+            return len(await client.list_tools())
+
+    assert tier3["tools"] + always["tools"] == asyncio.run(count())
+
+
 def test_the_committed_standalone_page_is_current():
     committed = (ROOT / "examples" / "config-builder.html").read_text(encoding="utf-8")
     assert committed == render_page(), (

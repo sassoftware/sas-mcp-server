@@ -60,11 +60,15 @@ def tier_summary() -> list[dict[str, Any]]:
     level = tools_logger.level
     tools_logger.setLevel(logging.ERROR)  # registering tier 10 alone warns; that's expected here
     tiers: list[dict[str, Any]] = []
+    always: set[str] = set()
     try:
         for number in sorted(TIER_TITLES):
             TOOL_TIERS.clear()
             register_tools(FastMCP(f"tier-{number}"), no_token, tiers=[number], read_only=False, apps=False)
             names = sorted(n for n, t in TOOL_TIERS.items() if t == number)
+            # A tool registered here but filed under another tier comes with
+            # every selection (server_status, filed under Tier 0).
+            always.update(n for n, t in TOOL_TIERS.items() if t != number)
             tiers.append({
                 "number": number,
                 "title": TIER_TITLES[number],
@@ -76,7 +80,18 @@ def tier_summary() -> list[dict[str, Any]]:
         TOOL_TIERS.update(snapshot)
         tools_logger.setLevel(level)
     _cache["tiers"] = tiers
+    _cache["always"] = {
+        "names": sorted(always),
+        "tools": len(always),
+        "readOnly": sum(1 for n in always if n in READ_ONLY_TOOLS),
+    }
     return tiers
+
+
+def always_registered() -> dict[str, Any]:
+    """The tools every tier selection gets, though a tier lists them: names and counts."""
+    tier_summary()
+    return _cache["always"]
 
 
 def page_data() -> dict[str, Any]:
@@ -85,6 +100,7 @@ def page_data() -> dict[str, Any]:
         "groups": list(settings_catalog.GROUPS),
         "settings": settings_catalog.as_dicts(),
         "tiers": tier_summary(),
+        "always": always_registered(),
     }
 
 
