@@ -27,14 +27,19 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from textwrap import indent
 from urllib.parse import urlsplit
 
 import httpx
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
-load_dotenv()
+# The repo's .env. Remember which variables it supplied, so that an explicit
+# --env-file can take precedence over it (the shell's own variables still win).
+_DOTENV_PATH = find_dotenv()
+_FROM_REPO_DOTENV = {key for key in dotenv_values(_DOTENV_PATH) if key not in os.environ} if _DOTENV_PATH else set()
+load_dotenv(_DOTENV_PATH)
 
 
 def int_env(name: str, default: str) -> int:
@@ -68,14 +73,32 @@ EXTRA_REDIRECT_URIS = [
     for uri in os.getenv("MCP_EXTRA_REDIRECT_URIS", "").split(",")
     if uri.strip() and not uri.strip().startswith("#")
 ]
-_ssl_verify_env = os.getenv("SSL_VERIFY", "true").lower() not in ("false", "0", "no")
 
-if _ssl_verify_env:
-    ssl_context = True
-else:
-    ssl_context = ssl.create_default_context()
-    ssl_context.check_hostname = False
-    ssl_context.verify_mode = ssl.CERT_NONE
+
+def ssl_settings() -> tuple[bool, ssl.SSLContext | bool]:
+    """SSL_VERIFY from the environment, and the matching httpx ``verify`` value."""
+    verify = os.getenv("SSL_VERIFY", "true").lower() not in ("false", "0", "no")
+    if verify:
+        # True, not a context: httpx then honors SSL_CERT_FILE per request.
+        return True, True
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return False, context
+
+
+# Recomputed in main() after --env-file is loaded.
+_ssl_verify_env, ssl_context = ssl_settings()
+
+
+def load_env_file(path: Path) -> None:
+    """Load --env-file: over the repo's .env, but not over the shell's variables."""
+    global _ssl_verify_env, ssl_context
+    for key, value in dotenv_values(path).items():
+        if value is not None and (key not in os.environ or key in _FROM_REPO_DOTENV):
+            os.environ[key] = value
+    _ssl_verify_env, ssl_context = ssl_settings()
+
 
 # The path the server actually serves its OAuth callback on.
 CALLBACK_PATH = "/auth/callback"
@@ -139,6 +162,7 @@ class PositClient:
     secret: str
     secret_generated: bool
     redirect_uri: list[str]
+    default_url: bool = False
 
 
 def env_value(env: Mapping[str, str], name: str) -> str:
@@ -174,7 +198,8 @@ def resolve_posit_clients(
     clients = []
     for target in targets:
         product = POSIT_PRODUCTS[target]
-        base_url = (env_value(env, product.url_var) or product.default_url).rstrip("/")
+        configured_url = env_value(env, product.url_var)
+        base_url = (configured_url or product.default_url).rstrip("/")
         uris: list[str] = []
         for uri in (f"{base_url}{product.callback_path}", *(extra_redirect_uris or [])):
             if uri.strip() and uri.strip() not in uris:
@@ -187,6 +212,7 @@ def resolve_posit_clients(
                 secret=secret or secrets.token_urlsafe(32),
                 secret_generated=not secret,
                 redirect_uri=uris,
+                default_url=not configured_url,
             )
         )
     return clients
@@ -536,8 +562,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--env-file",
         type=Path,
         metavar="PATH",
-        help="Also read settings from this file, e.g. sas-posit-env's .env. Variables already set "
-        "in the environment win. Posit targets only.",
+        help="Also read settings from this file, e.g. sas-posit-env's .env. It takes precedence over "
+        "this repo's .env; variables set in the shell win over both. Posit targets only.",
+    )
+    parser.add_argument(
+        "--rotate-secret",
+        action="store_true",
+        help="Posit targets: when CONNECT_/WORKBENCH_VIYA_CLIENT_SECRET is not set and the client "
+        "already exists, replace it with a newly generated secret. Without this, such a client is "
+        "left alone, because its Posit integration still holds the old secret.",
     )
     parser.add_argument(
         "--dry-run",
@@ -550,12 +583,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="URI",
-        help="An additional full redirect URI to register. Repeatable. Adds to MCP_EXTRA_REDIRECT_URIS. "
-        "With a posit target, only together with posit-connect or posit-workbench.",
+        help="An additional full redirect URI to register. Repeatable. For the mcp target it adds to "
+        "MCP_EXTRA_REDIRECT_URIS; posit-connect and posit-workbench ignore that variable and take only "
+        "this option (not with --target posit).",
     )
     args = parser.parse_args(argv)
     if args.env_file and args.target == "mcp":
         parser.error("--env-file applies to the posit targets only; the mcp target reads .env.")
+    if args.rotate_secret and args.target == "mcp":
+        parser.error("--rotate-secret applies to the posit targets only; the mcp client is public.")
     if args.redirect_uri and args.target == "posit":
         parser.error(
             "--redirect-uri is ambiguous with --target posit; register posit-connect and posit-workbench separately."
@@ -582,10 +618,29 @@ def authenticate(base_url: str) -> str | None:
     return token
 
 
+class Outcome(Enum):
+    """How replace_client() ended."""
+
+    OK = "ok"  # registered and the read-back check passed
+    UNVERIFIED = "unverified"  # registered, but Viya did not store what was asked for
+    FAILED = "failed"  # nothing new was registered
+
+
 def replace_client(
-    base_url: str, token: str, payload: dict, expected: list[str], scopes: list[str] | None = None
-) -> bool:
-    """Back up, delete, re-create and verify one client. True on success."""
+    base_url: str,
+    token: str,
+    payload: dict,
+    expected: list[str],
+    scopes: list[str] | None = None,
+    *,
+    refuse_existing: str | None = None,
+) -> Outcome:
+    """Back up, delete, re-create and verify one client.
+
+    With ``refuse_existing``, an existing client is left alone and that message
+    is printed: used when re-registering would silently replace a secret that
+    others still hold.
+    """
     client_id = payload["client_id"]
     # Registering means deleting and re-creating the client, so a failure part
     # way through leaves the deployment with no client at all and nobody able
@@ -594,7 +649,12 @@ def replace_client(
         existing = fetch_client(base_url, token, client_id)
     except httpx.HTTPError as exc:
         print(f"Could not read the existing client: {http_detail(exc)}")
-        return False
+        return Outcome.FAILED
+
+    if existing is not None and refuse_existing:
+        print(f"Client '{client_id}' already exists. {refuse_existing}")
+        print("Nothing was changed.")
+        return Outcome.FAILED
 
     backup = None
     if existing is None:
@@ -612,7 +672,7 @@ def replace_client(
     except httpx.HTTPError as exc:
         print(f"Could not delete the existing client: {http_detail(exc)}")
         print("Nothing was changed.")
-        return False
+        return Outcome.FAILED
 
     try:
         register_client(base_url, token, payload)
@@ -624,15 +684,13 @@ def replace_client(
                 "right now\nand nobody can sign in until it is registered again."
             )
             print_restore_hint(base_url, existing, backup)
-        return False
+        return Outcome.FAILED
 
-    return verify_registration(base_url, token, client_id, expected, scopes)
+    return Outcome.OK if verify_registration(base_url, token, client_id, expected, scopes) else Outcome.UNVERIFIED
 
 
 def main_posit(args: argparse.Namespace) -> int:
     """Register the confidential SAS Logon clients for Posit Connect / Workbench."""
-    if args.env_file:
-        load_dotenv(args.env_file, override=False)
     env = os.environ
     targets = list(POSIT_TARGETS) if args.target == "posit" else [args.target]
 
@@ -652,8 +710,15 @@ def main_posit(args: argparse.Namespace) -> int:
         print(f"\n{client.product.name}: client '{client.client_id}' (confidential)")
         for uri in client.redirect_uri:
             print(f"  Redirect URI: {uri}")
+        if client.default_url:
+            print(
+                f"  Note: {client.product.url_var} is not set, so this is the sas-posit-env default "
+                f"({client.product.default_url}). Set it for a {client.product.name} that is not on localhost."
+            )
         if client.secret_generated:
             print(f"  {client.product.secret_var} is not set; a secret will be generated.")
+            if not args.rotate_secret:
+                print("  An existing client with this ID is left alone unless you pass --rotate-secret.")
     print()
 
     if args.dry_run:
@@ -668,15 +733,34 @@ def main_posit(args: argparse.Namespace) -> int:
     if token is None:
         return 1
 
-    failed = []
+    outcomes: dict[str, Outcome] = {}
     for client in clients:
         print(f"--- {client.product.name} ---")
-        if not replace_client(base_url, token, posit_client_payload(client, scopes), client.redirect_uri, scopes):
-            failed.append(client)
+        refuse = None
+        if client.secret_generated and not args.rotate_secret:
+            # Re-creating it with a new secret would lock out every Connect or
+            # Workbench that still holds the old one.
+            refuse = (
+                f"{client.product.secret_var} is not set, so re-registering it would replace the "
+                "secret its Posit integration holds. Set it to that secret, or pass --rotate-secret "
+                "to generate a new one."
+            )
+        outcomes[client.product.target] = replace_client(
+            base_url,
+            token,
+            posit_client_payload(client, scopes),
+            client.redirect_uri,
+            scopes,
+            refuse_existing=refuse,
+        )
         print()
 
-    registered = [client for client in clients if client not in failed]
-    generated = [client for client in registered if client.secret_generated]
+    # A client that was created but failed the read-back check still exists in
+    # Viya with the generated secret, so that secret must be shown too.
+    created = [client for client in clients if outcomes[client.product.target] is not Outcome.FAILED]
+    registered = [client for client in clients if outcomes[client.product.target] is Outcome.OK]
+    failed = [client for client in clients if outcomes[client.product.target] is not Outcome.OK]
+    generated = [client for client in created if client.secret_generated]
     if generated:
         print("Generated client secrets. Put them in the .env of sas-posit-env (shown only now):\n")
         for client in generated:
@@ -689,13 +773,20 @@ def main_posit(args: argparse.Namespace) -> int:
         print("Manager, Configuration > Definitions > sas.commons.web.security, add these origins to")
         print(f"form-action in SAS Logon Manager's content-security-policy: {' '.join(origins)}")
     if failed:
-        print(f"\nFAILED: {', '.join(client.product.name for client in failed)}")
+        names = [
+            f"{client.product.name}" + (" (registered, but the read-back check failed)" if client in created else "")
+            for client in failed
+        ]
+        print(f"\nFAILED: {', '.join(names)}")
         return 1
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.env_file:
+        # Before anything reads the environment, SSL_VERIFY included.
+        load_env_file(args.env_file)
 
     if not _ssl_verify_env:
         print("WARNING: SSL_VERIFY is false, so TLS certificate verification is disabled.\n")
@@ -725,7 +816,8 @@ def main(argv: list[str] | None = None) -> int:
     if token is None:
         return 1
 
-    return 0 if replace_client(VIYA_ENDPOINT, token, client_payload(CLIENT_ID, expected), expected) else 1
+    outcome = replace_client(VIYA_ENDPOINT, token, client_payload(CLIENT_ID, expected), expected)
+    return 0 if outcome is Outcome.OK else 1
 
 
 if __name__ == "__main__":

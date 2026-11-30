@@ -96,14 +96,20 @@ uv run python examples/register_mcp_client.py --target posit-connect
 It reads the variable names of the
 [sas-posit-env](https://github.com/sol-eng/sas-posit-env) `.env` file
 (`--env-file path/to/.env`), whose Connect and Workbench run on `localhost`, the
-default here. Scopes come from `VIYA_SCOPES` (default
-`openid,sas-compute.user_impersonation`, what that environment requests).
+default here; the script says so when it falls back to that default. Values in
+`--env-file` take precedence over this repo's `.env`, and variables set in the
+shell win over both. Scopes come from `VIYA_SCOPES` (default
+`openid,sas-compute.user_impersonation`, what sas-posit-env requests); set
+`VIYA_SCOPES=openid` to register exactly the client above.
 
 The client's `scope` must include every scope the Connect integration
 (step 2) requests, or SAS Logon refuses the sign-in. Registering over an
-existing client replaces its secret: when another Connect or Workbench
-already uses that client, set `CONNECT_VIYA_CLIENT_SECRET` to the secret it
-has, or pick a new `client_id`.
+existing client replaces its secret, which locks out every Connect or
+Workbench that still holds the old one. So when the client already exists and
+`CONNECT_VIYA_CLIENT_SECRET` is not set, the script leaves it alone. Set the
+variable to the secret the integration has, or pass `--rotate-secret` to
+generate a new one and then update the integration with it. A generated
+secret is printed once, also when the read-back check fails afterwards.
 
 Then allow SAS Logon to redirect to Connect after sign-in: in SAS Environment
 Manager, *Configuration → Definitions → sas.commons.web.security*, edit

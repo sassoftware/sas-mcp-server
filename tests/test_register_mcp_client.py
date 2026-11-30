@@ -151,6 +151,29 @@ def test_dry_run_posit_reads_env_file_and_hides_secrets(tmp_path, clean_env, no_
     assert "<from CONNECT_VIYA_CLIENT_SECRET>" in out
     assert "<generated at registration>" in out
     assert "http://localhost:8787/oauth_redirect_callback" in out
+    assert "POSIT_CONNECT_URL is not set" in out
+    assert "POSIT_WORKBENCH_URL is not set" in out
+
+
+def test_env_file_wins_over_repo_dotenv_but_not_shell(tmp_path, clean_env, monkeypatch):
+    for name in ("SSL_VERIFY", "VIYA_USERNAME"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(reg, "_FROM_REPO_DOTENV", {"VIYA_USERNAME"})
+    monkeypatch.setattr(reg, "_ssl_verify_env", reg._ssl_verify_env)
+    monkeypatch.setattr(reg, "ssl_context", reg.ssl_context)
+    monkeypatch.setenv("VIYA_USERNAME", "from-repo-dotenv")
+    monkeypatch.setenv("VIYA_HOSTNAME", "shell.example.com")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "VIYA_USERNAME=from-env-file\nVIYA_HOSTNAME=file.example.com\nSSL_VERIFY=false\n",
+        encoding="utf-8",
+    )
+    reg.load_env_file(env_file)
+    assert reg.os.environ["VIYA_USERNAME"] == "from-env-file"
+    assert reg.os.environ["VIYA_HOSTNAME"] == "shell.example.com"
+    assert reg._ssl_verify_env is False
+    assert reg.ssl_context is not True
 
 
 def test_posit_without_endpoint_fails(clean_env, no_network, capsys):
@@ -164,6 +187,7 @@ def test_posit_without_endpoint_fails(clean_env, no_network, capsys):
         ["--env-file", "x.env"],
         ["--target", "posit", "--redirect-uri", "https://x/cb"],
         ["--target", "posit", "--env-file", "does-not-exist.env"],
+        ["--rotate-secret"],
     ],
 )
 def test_invalid_argument_combinations(argv):
@@ -211,9 +235,10 @@ def test_replace_client_registers_confidential_client(monkeypatch, capsys):
     viya.install(monkeypatch)
     (client,) = reg.resolve_posit_clients(["posit-connect"], {"CONNECT_VIYA_CLIENT_SECRET": "s3cret"})
     scopes = ["openid", "sas-compute.user_impersonation"]
-    assert reg.replace_client(
+    outcome = reg.replace_client(
         "https://viya", "tok", reg.posit_client_payload(client, scopes), client.redirect_uri, scopes
     )
+    assert outcome is reg.Outcome.OK
     assert viya.posted[0]["client_secret"] == "s3cret"
     out = capsys.readouterr().out
     assert "confidential (client secret)" in out
@@ -225,7 +250,8 @@ def test_replace_client_fails_when_scopes_are_not_stored(monkeypatch, capsys):
     (client,) = reg.resolve_posit_clients(["posit-workbench"], {})
     scopes = ["openid", "sas-compute.user_impersonation"]
     payload = reg.posit_client_payload(client, scopes)
-    assert not reg.replace_client("https://viya", "tok", payload, client.redirect_uri, scopes)
+    outcome = reg.replace_client("https://viya", "tok", payload, client.redirect_uri, scopes)
+    assert outcome is reg.Outcome.UNVERIFIED
     assert "did not store these scopes: sas-compute.user_impersonation" in capsys.readouterr().out
 
 
@@ -242,3 +268,43 @@ def test_restore_hint_for_public_client_has_no_secret(capsys):
     existing = {"client_id": "sas-mcp", "allowpublic": True, "redirect_uri": ["x"]}
     reg.print_restore_hint("https://viya", existing, None)
     assert "client_secret" not in capsys.readouterr().out
+
+
+@pytest.fixture
+def admin(monkeypatch):
+    """Unattended credentials and a token without contacting Viya."""
+    monkeypatch.setenv("VIYA_USERNAME", "admin")
+    monkeypatch.setenv("VIYA_PASSWORD", "pw")
+    monkeypatch.setattr(reg, "get_bearer_token", lambda *args: "tok")
+
+
+def test_generated_secret_is_shown_when_read_back_fails(clean_env, admin, monkeypatch, capsys):
+    FakeViya(drop_scopes=True).install(monkeypatch)
+    monkeypatch.setenv("VIYA_HOSTNAME", "viya.example.com")
+    assert reg.main(["--target", "posit-connect"]) == 1
+    out = capsys.readouterr().out
+    assert "CONNECT_VIYA_CLIENT_SECRET=" in out
+    assert "registered, but the read-back check failed" in out
+
+
+def test_existing_client_keeps_its_secret_without_rotate(clean_env, admin, monkeypatch, capsys):
+    existing = {"client_id": "posit-connect", "scope": ["openid"], "redirect_uri": ["old"]}
+    viya = FakeViya(existing=existing)
+    viya.install(monkeypatch)
+    monkeypatch.setenv("VIYA_HOSTNAME", "viya.example.com")
+    assert reg.main(["--target", "posit-connect"]) == 1
+    out = capsys.readouterr().out
+    assert "--rotate-secret" in out
+    assert "Nothing was changed." in out
+    assert viya.posted == [] and viya.clients["posit-connect"] == existing
+    assert "CONNECT_VIYA_CLIENT_SECRET=" not in out
+
+
+def test_rotate_secret_replaces_existing_client(clean_env, admin, monkeypatch, capsys):
+    viya = FakeViya(existing={"client_id": "posit-connect", "scope": ["openid"], "redirect_uri": ["old"]})
+    viya.install(monkeypatch)
+    monkeypatch.setenv("VIYA_HOSTNAME", "viya.example.com")
+    monkeypatch.setenv("VIYA_SCOPES", "openid")
+    assert reg.main(["--target", "posit-connect", "--rotate-secret"]) == 0
+    out = capsys.readouterr().out
+    assert f"CONNECT_VIYA_CLIENT_SECRET={viya.posted[0]['client_secret']}" in out
