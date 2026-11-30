@@ -253,9 +253,11 @@ The endpoint is the content URL plus `/mcp`, e.g.
   Logon there, then configure the header `Authorization: Key <your Connect API key>`.
 
 - **Posit Assistant** (Positron, Workbench): add the server to the
-  `assistant.mcpServers` setting, with an API key as above. The server name
-  must not contain `_`: a name like `sas_viya` is skipped, and only the
-  Assistant's log says so.
+  `assistant.mcpServers` setting, or under `mcpServers` in
+  `~/.posit/assistant/settings.json` (same format, see the
+  [Positron settings reference](https://assistant.posit.co/docs/reference/positron-settings/)),
+  with an API key as above. The server name must not contain `_`: a name
+  like `sas_viya` is skipped, and only the Assistant's log says so.
 
   ```json
   "assistant.mcpServers": {
