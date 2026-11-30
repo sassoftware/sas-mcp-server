@@ -24,6 +24,11 @@
 # CONNECT_PYTHON_VERSION picks the Python version Connect runs the content
 # with (default: the one in .python-version). Set it when the Connect server
 # does not offer that version, e.g. CONNECT_PYTHON_VERSION=3.13.13.
+#
+# After the deploy, the script sets the content's Min and Max processes to 1
+# through Connect's API (rsconnect has no option for runtime settings). That
+# needs an API key in CONNECT_API_KEY or on the line as -k/--api-key; with only
+# a server nickname (-n), it prints the setting to make by hand instead.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -100,3 +105,41 @@ rsconnect deploy fastapi \
   "${env_args[@]}" \
   "$@" \
   "$bundle"
+
+# --- One process ---------------------------------------------------------------
+# Warm compute sessions live in the process, so more than one process makes a
+# user's SAS state (WORK, librefs, macro variables) vanish between calls. See
+# the Max processes row in deploy/POSIT-CONNECT.md.
+api_key="${CONNECT_API_KEY:-}"
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    -k | --api-key) api_key="${args[i + 1]:-}" ;;
+    --api-key=*) api_key="${args[i]#--api-key=}" ;;
+  esac
+done
+
+# rsconnect records the deployment next to the bundle it deployed.
+record="$bundle/rsconnect-python/$(basename "$bundle").json"
+read -r server_url app_guid < <(
+  python3 - "$record" 2>/dev/null <<'PY' || true
+import json, sys
+entries = json.load(open(sys.argv[1]))
+entry = next(iter(entries.values())) if "app_guid" not in entries else entries
+print(entry["server_url"].rstrip("/"), entry["app_guid"])
+PY
+) || true
+
+manual="In the content's settings on Connect, set Runtime -> Min processes and Max processes to 1."
+if [[ -z "${app_guid:-}" ]]; then
+  echo "Note: could not read the content GUID from rsconnect's deployment record. $manual" >&2
+elif [[ -z "$api_key" ]]; then
+  echo "Note: no API key in CONNECT_API_KEY or -k, so the process count was not set. $manual" >&2
+elif curl -fsS -o /dev/null -X PATCH \
+  -H "Authorization: Key $api_key" -H "Content-Type: application/json" \
+  -d '{"min_processes": 1, "max_processes": 1}' \
+  "$server_url/__api__/v1/content/$app_guid"; then
+  echo "Set Min and Max processes to 1 on content $app_guid."
+else
+  echo "Warning: setting the process count failed. $manual" >&2
+fi

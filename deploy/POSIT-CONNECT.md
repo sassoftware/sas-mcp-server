@@ -197,6 +197,11 @@ version = '3.12.11'          # one that your Connect server offers
 package_file = 'requirements.txt'
 package_manager = 'pip'
 
+# One process: warm compute sessions live in the process (see the table below)
+[connect.runtime]
+min_processes = 1
+max_processes = 1
+
 [environment]
 VIYA_ENDPOINT = 'https://viya.example.com'
 POSIT_CONNECT_OAUTH = 'true'
@@ -230,7 +235,7 @@ Then, in the content's settings on Connect:
 | **Access** | *Specific users or groups* (or *All users – login required*) | Connect login is the gate. Viya permissions still apply per user. |
 | **Integrations** | Add *SAS Viya (SAS Logon)* | Supplies each user's Viya token. If you attach more than one integration, also set `POSIT_CONNECT_INTEGRATION_GUID` to its GUID. |
 | **Runtime → Min processes** | 1 | Keeps the server warm. Connect sets this for MCP content on first deploy. |
-| **Runtime → Max processes** | 1 | Each process keeps its own warm compute session per user, as with `replicas: 1` in [`README.md`](README.md#deliberate-choices). With more than one, Connect can send a user's next call to another process and so another SAS session: WORK tables, librefs and macro variables from the previous call are gone, the user holds several sessions on Viya, and `reset_compute_session` resets only one. The server is async, so one process serves many users at once. Neither the script nor Publisher sets it and nothing reports the problem, so check it after the first deploy. |
+| **Runtime → Max processes** | 1 | Each process keeps its own warm compute session per user, as with `replicas: 1` in [`README.md`](README.md#deliberate-choices). With more than one, Connect can send a user's next call to another process and so another SAS session: WORK tables, librefs and macro variables from the previous call are gone, the user holds several sessions on Viya, and `reset_compute_session` resets only one. The server is async, so one process serves many users at once. The deploy script sets it through Connect's API when it has an API key (`CONNECT_API_KEY` or `-k`), and the Publisher configuration above sets it in `[connect.runtime]`. With only `-n <nickname>`, the script prints a reminder instead, and nothing reports a wrong value, so check it after the first deploy. |
 | **Runtime → Read / idle timeouts** | Above your longest SAS job | Long-running code-execution calls hold the request open. |
 | **Vanity URL** (optional) | e.g. `/sas-mcp/` | A stable client URL that survives redeploys. |
 | **Vars** (optional) | `MCP_BASE_URL=https://connect.example.com/sas-mcp` | Only used for the client snippets on the browser landing page. |
