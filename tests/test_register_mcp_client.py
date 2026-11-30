@@ -264,6 +264,27 @@ def test_restore_hint_for_confidential_client(capsys):
     assert "Viya never returns a client secret" in out
 
 
+def test_restore_hint_keeps_client_metadata(capsys):
+    existing = {
+        "client_id": "posit-connect",
+        "name": "Posit Connect",
+        "scope": ["openid"],
+        "resource_ids": ["none"],
+        "redirect_uri": ["x"],
+        "required_user_groups": ["SASAdministrators"],
+        "allowedproviders": ["uaa"],
+        "lastModified": 1764496800000,
+        "pulumi_secret_sha": "abc",
+    }
+    reg.print_restore_hint("https://viya", existing, None)
+    body = json.loads(capsys.readouterr().out.split("-d '", 1)[1].split("'", 1)[0])
+    assert body["name"] == "Posit Connect"
+    assert body["resource_ids"] == ["none"]
+    assert body["required_user_groups"] == ["SASAdministrators"]
+    assert body["allowedproviders"] == ["uaa"]
+    assert "lastModified" not in body and "pulumi_secret_sha" not in body
+
+
 def test_restore_hint_for_public_client_has_no_secret(capsys):
     existing = {"client_id": "sas-mcp", "allowpublic": True, "redirect_uri": ["x"]}
     reg.print_restore_hint("https://viya", existing, None)

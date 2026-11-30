@@ -249,11 +249,15 @@ def callback_origins(uris: list[str]) -> list[str]:
 
 # Fields SASLogon accepts on POST /oauth/clients that are worth carrying over
 # when rebuilding a client from its previous definition. GET never returns
-# client_secret, so only a public client can be restored this way -- which is
-# what this script registers (allowpublic, PKCE).
+# client_secret, so a public client (allowpublic, PKCE) comes back as it was,
+# while the restore hint for a confidential client carries a placeholder for
+# the secret its users already hold. Anything else Viya returned (lastModified,
+# custom fields another tool stored) is kept only in the backup file.
 RESTORE_FIELDS = (
     "client_id",
+    "name",
     "scope",
+    "resource_ids",
     "authorized_grant_types",
     "redirect_uri",
     "autoapprove",
@@ -261,6 +265,8 @@ RESTORE_FIELDS = (
     "access_token_validity",
     "refresh_token_validity",
     "authorities",
+    "required_user_groups",
+    "allowedproviders",
 )
 
 # Fields worth showing when reporting what Viya actually stored.
