@@ -347,19 +347,23 @@ footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
   function notes() {
     const v = state.values, out = [];
     const http = state.mode === "http";
+    const connect = http && v.POSIT_CONNECT_OAUTH === "true";  // Connect signs clients in: no OAuth proxy
     if (!v.VIYA_ENDPOINT) out.push(["bad", "VIYA_ENDPOINT is required: the server won't start without it."]);
     else if (!/^https?:\/\/[^\s/]+/.test(v.VIYA_ENDPOINT)) out.push(["bad", "VIYA_ENDPOINT must be a full address, such as https://viya.example.com."]);
     if (v.MCP_TIERS === "none") out.push(["bad", "Choose at least one tier of tools."]);
     const tiers = parseTiers(tiersValue());
     if (tiers.has(10) && !tiers.has(7)) out.push(["warn", "Tier 10 builds on Tier 7: without it, what Tier 10 creates can't be used in a decision flow or listed. Add Tier 7."]);
-    if (http && v.MCP_SIGNING_KEY === BY.MCP_SIGNING_KEY.default) out.push(["warn", "MCP_SIGNING_KEY is the public placeholder. Anyone could forge this server's tokens: generate a key for any shared deployment."]);
-    if (http && !v.MCP_BASE_URL) out.push(["info", "Without MCP_BASE_URL, only this machine can sign in. Set it to the address clients use."]);
+    if (http && !connect && v.MCP_SIGNING_KEY === BY.MCP_SIGNING_KEY.default) out.push(["warn", "MCP_SIGNING_KEY is the public placeholder. Anyone could forge this server's tokens: generate a key for any shared deployment."]);
+    if (http && !connect && !v.MCP_BASE_URL) out.push(["info", "Without MCP_BASE_URL, only this machine can sign in. Set it to the address clients use."]);
     if (http && v.MCP_BASE_URL && !/^https?:\/\//.test(v.MCP_BASE_URL)) out.push(["bad", "MCP_BASE_URL must be a full address, such as https://sas-mcp.example.com."]);
     if (http && v.MCP_BASE_URL && v.MCP_BASE_URL.startsWith("http://") && !/localhost|127\.0\.0\.1/.test(v.MCP_BASE_URL)) out.push(["warn", "MCP_BASE_URL uses http://. Sign-in tokens would cross the network unencrypted."]);
     if (http && v.MCP_OAUTH_CLIENT_SECRETS === "true" && v.MCP_STATELESS_HTTP !== "true") out.push(["info", "Microsoft 365 Copilot also needs MCP_STATELESS_HTTP."]);
     if (v.SSL_VERIFY === "false") out.push(["warn", "TLS certificate checks are off for every Viya call. Use this only with a self-signed certificate you trust."]);
     if (v.VIYA_AUTH === "false") out.push(["warn", "VIYA_AUTH is off: nobody signs in, and calls reach Viya without a token."]);
-    if (http && v.ALLOW_RAW_BEARER === "true") out.push(["warn", "ALLOW_RAW_BEARER accepts any token this Viya signed, including tokens issued to other applications, with no consent step."]);
+    if (connect && v.ALLOW_RAW_BEARER === "true") out.push(["bad", "POSIT_CONNECT_OAUTH can't be combined with ALLOW_RAW_BEARER: the server won't start. Turn one off."]);
+    if (connect && v.VIYA_AUTH === "false") out.push(["bad", "POSIT_CONNECT_OAUTH needs VIYA_AUTH on: the server won't start without it."]);
+    if (connect) out.push(["info", "On Posit Connect, Connect signs clients in and the server's own OAuth settings don't apply. deploy/POSIT-CONNECT.md covers the setup."]);
+    if (http && !connect && v.ALLOW_RAW_BEARER === "true") out.push(["warn", "ALLOW_RAW_BEARER accepts any token this Viya signed, including tokens issued to other applications, with no consent step."]);
     if (http && v.ALLOW_LOCAL_FILE_UPLOAD === "true") out.push(["info", "On a shared server, ALLOW_LOCAL_FILE_UPLOAD lets the tools read files on the server's disk."]);
     if (v.MCP_APPS === "false" && v.MCP_EMAIL_DRAFT !== "off") out.push(["info", "MCP_EMAIL_DRAFT has no effect while the views are off."]);
     if (v.HTTP_DEBUG === "true") out.push(["warn", "The HTTP debug trace records table rows and SAS code. Turn it off when you're done."]);
