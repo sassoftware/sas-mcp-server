@@ -118,6 +118,17 @@ SETTINGS: tuple[Setting, ...] = (
             "Also accept a Viya access token sent directly, for automation that already holds one. "
             "Any token this Viya signed is then accepted.",
             modes=(HTTP,), helm="server.allowRawBearer", advanced=True),
+    Setting("POSIT_CONNECT_OAUTH", G_HTTP, "bool", "false",
+            "Run as content on Posit Connect. Connect signs clients in, and each user's SAS Viya token "
+            "comes from a Connect OAuth integration for SAS Logon. See deploy/POSIT-CONNECT.md.",
+            modes=(HTTP,), advanced=True),
+    Setting("POSIT_CONNECT_INTEGRATION_GUID", G_HTTP, "text", "",
+            "The SAS Logon integration to use when the content has more than one OAuth integration.",
+            modes=(HTTP,), requires="POSIT_CONNECT_OAUTH", advanced=True),
+    Setting("POSIT_CONNECT_API_URL", G_HTTP, "url", "",
+            "Where the server reaches Connect's API. Empty uses the CONNECT_SERVER Connect sets; set it for "
+            "off-host execution, where that address is the content's own pod.",
+            modes=(HTTP,), requires="POSIT_CONNECT_OAUTH", advanced=True),
     # --- Tools -------------------------------------------------------------------------
     Setting("MCP_TIERS", G_TOOLS, "tiers", "",
             "Which groups of tools to offer. Empty offers all of them.", helm="server.tiers"),
@@ -228,6 +239,9 @@ NOT_SETTINGS: dict[str, str] = {
     "COLLECTION_SESSION_TAG": "Deprecated spelling of COLLECTION_RUN_TAG, still accepted.",
     "VIYA_USERNAME": "Integration tests only.",
     "VIYA_PASSWORD": "Integration tests only.",
+    "CONNECT_SERVER": "Set by Posit Connect for its content.",
+    "CONNECT_API_KEY": "Set by Posit Connect for its content.",
+    "SAS_MCP_VERSION": "Set by the Posit Connect deploy script for the uninstalled source bundle.",
 }
 
 BY_NAME: dict[str, Setting] = {s.name: s for s in SETTINGS}
