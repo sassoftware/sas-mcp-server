@@ -285,10 +285,24 @@ def test_everything_else_passes_through(method, path):
 
 
 def test_landing_page_links_to_the_builder():
-    from sas_mcp_server.landing import _config_path
+    from sas_mcp_server.landing import _config_href
 
-    assert _config_path("https://viya.example.com/sas-mcp/mcp") == "/sas-mcp/mcp/config"
-    assert _config_path("http://localhost:8134/mcp/") == "/mcp/config"
+    # Relative to the page, so a stripped proxy prefix or a Connect root_path
+    # (the browser at https://connect.example.com/connect/sas-mcp/mcp) still lands
+    # next to the MCP endpoint.
+    assert _config_href("/mcp") == "mcp/config"
+    assert _config_href("/connect/sas-mcp/mcp") == "mcp/config"
+    assert _config_href("/mcp/") == "config"
+    assert _config_href("") == "config"
+
+
+def test_the_landing_link_reaches_the_builder_under_a_root_path():
+    from urllib.parse import urljoin
+
+    from sas_mcp_server.landing import _config_href
+
+    for page in ("https://connect.example.com/connect/sas-mcp/mcp", "https://viya.example.com/sas-mcp/mcp/"):
+        assert urljoin(page, _config_href(page.split(".com", 1)[1])) == page.rstrip("/") + "/config"
 
 
 def test_cli_writes_the_page(tmp_path):
