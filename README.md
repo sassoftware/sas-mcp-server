@@ -68,7 +68,7 @@ Edit `.env` and set
 VIYA_ENDPOINT=https://your-viya-server.com
 ```
 
-To choose the other settings interactively, open the **configuration builder**: [`examples/config-builder.html`](examples/config-builder.html) in a browser from your clone, or `<server>/mcp/config` on a running HTTP server. It covers every setting the server reads, starts a shared server from safe values, warns about risky combinations, and writes a `.env`, Helm values or an MCP client entry for you to copy. Everything happens in the page: nothing you type is sent anywhere or stored.
+To choose the other settings interactively, open the **configuration builder**: online at [sassoftware.github.io/sas-mcp-server](https://sassoftware.github.io/sas-mcp-server/), as [`examples/config-builder.html`](examples/config-builder.html) in a browser from your clone, or at `<server>/mcp/config` on a running HTTP server. It covers every setting the server reads, starts a shared server from safe values, warns about risky combinations, and writes a `.env`, Helm values or an MCP client entry for you to copy. Everything happens in the page: nothing you type is sent anywhere or stored.
 
 2. Start the MCP server (see [Choosing a deployment mode](#choosing-a-deployment-mode) below):
 
