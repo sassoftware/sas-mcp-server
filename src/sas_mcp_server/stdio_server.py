@@ -51,6 +51,7 @@ from threading import Lock
 import httpx
 from dotenv import load_dotenv
 from fastmcp import Context, FastMCP
+from mcp.server.runner import serve_loop
 
 from .config import AUTH_ENABLED, CLIENT_ID, SERVER_NAME, SSL_VERIFY, VIYA_ENDPOINT
 from .credentials_store import endpoint_keys, load_blocks, normalize_endpoint, update_block
@@ -515,6 +516,40 @@ if _tool_rename is not None:
 install_telemetry(mcp, "stdio")
 install_http_debug()
 register_prompts(mcp)
+
+
+def _serve_handshake_era(server: FastMCP) -> None:
+    """Serve stdio connections in the 2025 handshake protocol era only.
+
+    The MCP SDK's ``Server.run`` lets a connection's first request decide its
+    protocol era, for good: a request carrying the 2026-07-28 ``_meta``
+    envelope locks it to that era, where ``initialize`` is refused with -32022.
+    GitHub Copilot opens with an enveloped ``server/discover`` probe but speaks
+    only up to 2025-11-25, so its ``initialize`` fallback on the same pipe was
+    refused and it never connected (issue #85).
+
+    ``serve_loop`` is the SDK's handshake-only driver, the one its HTTP session
+    manager uses. With it the probe gets "method not found", as from any server
+    that predates 2026-07-28, and the client falls back to ``initialize``. A
+    stdio server gains nothing from the 2026 era: one client, one process.
+    """
+    low_level = server._mcp_server
+
+    async def run(read_stream, write_stream, initialization_options, raise_exceptions: bool = False) -> None:
+        async with low_level.lifespan(low_level) as lifespan_state:
+            await serve_loop(
+                low_level,
+                read_stream,
+                write_stream,
+                lifespan_state=lifespan_state,
+                init_options=initialization_options,
+                raise_exceptions=raise_exceptions,
+            )
+
+    low_level.run = run  # type: ignore[method-assign]
+
+
+_serve_handshake_era(mcp)
 
 
 def main() -> None:

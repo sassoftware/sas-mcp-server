@@ -754,3 +754,74 @@ def test_credentials_file_in_another_encoding_falls_through(helper_file, monkeyp
     with caplog.at_level("WARNING"):
         assert stdio_server._get_viya_token() == "DEVTOK"
     assert "Could not read credentials" in caplog.text
+
+
+# --- protocol era (issue #85) -------------------------------------------------------
+
+_PROBE = {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "server/discover",
+    "params": {
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "0"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+    },
+}
+_INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}},
+}
+
+
+async def _exchange_over_stdio(frames: list[dict], expect_ids: set) -> dict:
+    """Run the stdio server over in-memory streams, send *frames*, and return the
+    responses by id. Goes through FastMCP's real stdio path, with only the
+    process's stdin/stdout swapped for memory streams."""
+    from contextlib import asynccontextmanager
+
+    import anyio
+    from mcp.shared.memory import create_client_server_memory_streams
+    from mcp.shared.message import SessionMessage
+    from mcp_types import jsonrpc_message_adapter
+
+    responses: dict = {}
+    async with create_client_server_memory_streams() as ((client_read, client_write), server_streams):
+
+        @asynccontextmanager
+        async def fake_stdio():
+            yield server_streams
+
+        with patch("fastmcp.server.mixins.transport.stdio_server", fake_stdio):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(lambda: stdio_server.mcp.run_stdio_async(show_banner=False))
+                for frame in frames:
+                    await client_write.send(SessionMessage(jsonrpc_message_adapter.validate_python(frame)))
+                with anyio.fail_after(30):
+                    while set(responses) != expect_ids:
+                        msg = await client_read.receive()
+                        data = msg.message.model_dump(mode="json", by_alias=True, exclude_none=True)
+                        if data.get("id") in expect_ids:
+                            responses[data["id"]] = data
+                tg.cancel_scope.cancel()
+    return responses
+
+
+@pytest.mark.asyncio
+async def test_initialize_after_a_2026_discover_probe_is_accepted():
+    """GitHub Copilot probes with an enveloped server/discover, then falls back to
+    initialize on the same pipe. The probe must not lock the connection to the
+    2026 era, where initialize is refused with -32022 (issue #85)."""
+    got = await _exchange_over_stdio([_PROBE, _INITIALIZE], {0, 1})
+    assert got[0]["error"]["code"] == -32601  # method not found, as from a pre-2026 server
+    assert got[1]["result"]["protocolVersion"] == "2025-11-25"
+
+
+@pytest.mark.asyncio
+async def test_plain_initialize_still_negotiates():
+    got = await _exchange_over_stdio([_INITIALIZE], {1})
+    assert got[1]["result"]["protocolVersion"] == "2025-11-25"
