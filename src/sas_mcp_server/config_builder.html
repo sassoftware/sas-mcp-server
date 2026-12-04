@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>SAS Viya MCP Server configuration</title>
+<style{{NONCE}}>
+:root {
+  --bg: #f5f7f8; --surface: #ffffff; --ink: #18232b; --muted: #5a6872; --line: #d8dfe4;
+  --accent: #0b6aa2; --accent-soft: #e3f0f8;
+  --ok: #1f7a3f; --ok-bg: #e6f4ea; --warn: #8a5a00; --warn-bg: #fbf0d9; --bad: #b3261e; --bad-bg: #fbe6e4;
+  --code-bg: #eef2f4;
+  --sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #11171b; --surface: #182128; --ink: #e3eaee; --muted: #9aa9b3; --line: #2b3740;
+  --accent: #5fb4e6; --accent-soft: #15303f;
+  --ok: #72d394; --ok-bg: #15301f; --warn: #f0c063; --warn-bg: #33280f; --bad: #ff8a80; --bad-bg: #3a1a18;
+  --code-bg: #1e2a31; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 var(--sans); }
+main { max-width: 1240px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-right, 0px)) 64px max(16px, env(safe-area-inset-left, 0px)); }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+p { margin: 0; }
+.lede { color: var(--muted); max-width: 75ch; }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 18px 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--surface); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+button { font: 500 13px/1 var(--sans); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding: 8px 11px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.toggle { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; cursor: pointer; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 470px); gap: 20px; align-items: start; }
+@media (max-width: 940px) { .layout { grid-template-columns: 1fr; } }
+fieldset { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 14px 16px 6px; margin: 0 0 14px; min-width: 0; }
+legend { font-weight: 600; padding: 0 6px; }
+.field { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); }
+.field:first-of-type { border-top: 0; }
+.field .top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; }
+.field .name { font: 600 13px/1.3 var(--mono); overflow-wrap: anywhere; }
+.field .def { color: var(--muted); font-size: 12.5px; }
+.field .help { color: var(--muted); font-size: 13.5px; max-width: 70ch; }
+.field.changed .name::after { content: " · changed"; color: var(--accent); font-family: var(--sans); font-weight: 500; }
+input[type="text"], input[type="password"], input[type="number"], select { width: 100%; font: 14px/1.3 var(--sans); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; }
+input[type="number"] { max-width: 220px; }
+select { max-width: 260px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row input { flex: 1; min-width: 0; }
+.copyrow { margin-top: 10px; }
+.check { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.tiers { display: grid; gap: 4px; }
+.tiers label { display: flex; gap: 8px; align-items: baseline; font-size: 14px; cursor: pointer; }
+.tiers .n { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.out { position: sticky; top: 12px; display: grid; gap: 12px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.tabs button[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); }
+pre { margin: 0; background: var(--code-bg); border-radius: 8px; padding: 12px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; word-break: break-all; max-height: 60vh; overflow: auto; }
+.summary { font-size: 14px; }
+.summary b { font-variant-numeric: tabular-nums; }
+.notes { display: grid; gap: 6px; }
+.note { border-radius: 0 7px 7px 0; padding: 8px 10px; font-size: 13.5px; border-left: 3px solid; }
+.note.bad { border-color: var(--bad); background: var(--bad-bg); }
+.note.warn { border-color: var(--warn); background: var(--warn-bg); }
+.note.info { border-color: var(--accent); background: var(--accent-soft); }
+.small { font-size: 12.5px; color: var(--muted); }
+footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>SAS Viya MCP Server configuration</h1>
+  <p class="lede">Choose how the server runs and what it offers, and copy the result into a <code>.env</code> file, your Helm values, or your MCP client's configuration. Everything happens in this page: nothing you type is sent anywhere or stored.</p>
+
+  <div class="bar">
+    <div class="seg" role="group" aria-label="How the server runs">
+      <button type="button" id="mode-http" data-mode="http">Shared server (HTTP)</button>
+      <button type="button" id="mode-stdio" data-mode="stdio">On my machine (stdio)</button>
+    </div>
+    <div class="presets" role="group" aria-label="Starting points" id="presets"></div>
+  </div>
+  <div class="bar">
+    <label class="toggle"><input type="checkbox" id="advanced"> Show advanced settings</label>
+    <label class="toggle"><input type="checkbox" id="only-changed" checked> Output only settings that differ from the defaults</label>
+    <button type="button" id="reset">Reset to defaults</button>
+  </div>
+
+  <div class="layout">
+    <form id="form" autocomplete="off" novalidate></form>
+    <aside class="out" aria-label="Result">
+      <div class="panel">
+        <div class="tabs" role="tablist" id="tabs"></div>
+        <pre id="output" aria-live="polite"></pre>
+        <div class="row copyrow">
+          <button type="button" id="copy">Copy</button>
+          <span class="small" id="copied" aria-live="polite"></span>
+        </div>
+      </div>
+      <div class="panel summary" id="summary"></div>
+      <div class="notes" id="notes" aria-live="polite"></div>
+    </aside>
+  </div>
+
+  <footer>
+    <p>Every setting is described in <code>.env.sample</code> and the README of <span class="mono">sassoftware/sas-mcp-server</span>. A setting left out uses its default.</p>
+  </footer>
+</main>
+
+<script type="application/json" id="builder-data">{{DATA}}</script>
+<script{{NONCE}}>
+(() => {
+  "use strict";
+  const DATA = JSON.parse(document.getElementById("builder-data").textContent);
+  const SETTINGS = DATA.settings;
+  const BY = Object.fromEntries(SETTINGS.map((s) => [s.name, s]));
+  const TIERS = DATA.tiers;
+  const ALWAYS = DATA.always;
+  const ALL_TIERS = TIERS.map((t) => t.number);
+
+  const PRESETS = [
+    { id: "local", label: "Local, stdio", mode: "stdio", set: {} },
+    { id: "shared", label: "Shared server", mode: "http", set: {} },
+    { id: "readonly", label: "Read-only analysts", mode: "http", set: { MCP_READ_ONLY: "true" } },
+    { id: "claude", label: "Claude connector", mode: "http", set: { MCP_STATELESS_HTTP: "true" } },
+    { id: "m365", label: "Microsoft 365 Copilot", mode: "http", set: { MCP_STATELESS_HTTP: "true", MCP_OAUTH_CLIENT_SECRETS: "true", MCP_EMAIL_DRAFT: "outlook" } },
+    { id: "studio", label: "Copilot Studio", mode: "http", set: { MCP_STATELESS_HTTP: "true", MCP_TOOL_RENAME: "catalog_=infocat_" } },
+  ];
+
+  const state = { mode: "http", values: {}, advanced: false, onlyChanged: true, tab: "env" };
+  // A shared server starts from stricter values where the Helm chart does too.
+  const defaultFor = (s, mode = state.mode) => (mode === "http" && s.http_default ? s.http_default : s.default);
+  const defaults = (mode) => Object.fromEntries(SETTINGS.map((s) => [s.name, defaultFor(s, mode)]));
+  state.values = defaults("http");
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") n.className = v;
+      else if (k === "text") n.textContent = v;
+      else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : v);
+    }
+    n.append(...kids);
+    return n;
+  };
+
+  // --- what applies ------------------------------------------------------------
+  const inMode = (s) => s.modes.includes(state.mode);
+  const parentOn = (s) => !s.requires || state.values[s.requires] === "true";
+  const applies = (s) => inMode(s) && parentOn(s);
+  // "changed" is against what the form started from; the .env needs every value the server's own default doesn't give.
+  const changed = (s) => state.values[s.name] !== defaultFor(s);
+  const differsFromServer = (s) => state.values[s.name] !== s.default;
+  const emitted = () => SETTINGS.filter((s) => applies(s) && (s.required || !state.onlyChanged || differsFromServer(s)));
+
+  // --- tiers ----------------------------------------------------------------------
+  function parseTiers(spec) {
+    if (!spec) return new Set(ALL_TIERS);
+    const out = new Set();
+    for (const part of spec.split(",").map((p) => p.trim()).filter(Boolean)) {
+      const m = part.match(/^(\d+)(?:-(\d+))?$/);
+      if (!m) continue;
+      const lo = +m[1], hi = m[2] ? +m[2] : lo;
+      for (let i = lo; i <= hi; i++) if (ALL_TIERS.includes(i)) out.add(i);
+    }
+    return out;
+  }
+  function tierSpec(set) {
+    const nums = [...set].sort((a, b) => a - b);
+    if (nums.length === ALL_TIERS.length) return "";
+    const parts = [];
+    for (let i = 0; i < nums.length; i++) {
+      let j = i;
+      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+      parts.push(j > i ? `${nums[i]}-${nums[j]}` : `${nums[i]}`);
+      i = j;
+    }
+    return parts.join(",");
+  }
+  function toolCount() {
+    const on = parseTiers(state.values.MCP_TIERS);
+    const ro = state.values.MCP_READ_ONLY === "true";
+    let n = 0;
+    for (const t of TIERS) if (on.has(t.number)) n += ro ? t.readOnly : t.tools;
+    // Tier 8's only tool is Tier 0's execute_sas_code; with both on it is offered once.
+    const t8 = TIERS.find((t) => t.number === 8);
+    if (on.has(0) && on.has(8) && t8) n -= ro ? t8.readOnly : t8.tools;
+    // server_status comes with every selection; it is counted in Tier 0.
+    if (!on.has(0) && ALWAYS) n += ro ? ALWAYS.readOnly : ALWAYS.tools;
+    return n;
+  }
+
+  // --- form -------------------------------------------------------------------------
+  function control(s) {
+    const v = state.values[s.name];
+    const id = `f-${s.name}`;
+    const set = (val) => { state.values[s.name] = val; render(); };
+    if (s.kind === "bool") {
+      const box = el("input", { type: "checkbox", id, checked: v === "true" });
+      box.addEventListener("change", () => set(box.checked ? "true" : "false"));
+      return el("label", { class: "check", for: id }, box, document.createTextNode("On"));
+    }
+    if (s.kind === "choice") {
+      const sel = el("select", { id }, ...s.choices.map((c) => el("option", { value: c, selected: c === v, text: c })));
+      sel.addEventListener("change", () => set(sel.value));
+      return sel;
+    }
+    if (s.kind === "tiers") {
+      const on = parseTiers(v);
+      const box = el("div", { class: "tiers", id });
+      for (const t of TIERS) {
+        const cb = el("input", { type: "checkbox", id: `${id}-${t.number}`, checked: on.has(t.number) });
+        cb.addEventListener("change", () => {
+          const next = parseTiers(state.values.MCP_TIERS);
+          cb.checked ? next.add(t.number) : next.delete(t.number);
+          set(next.size ? tierSpec(next) : "none");
+        });
+        box.append(el("label", { for: `${id}-${t.number}` }, cb,
+          el("span", { text: `${t.number} · ${t.title}` }),
+          el("span", { class: "n", text: `${t.tools} tools, ${t.readOnly} read-only` })));
+      }
+      return box;
+    }
+    const input = el("input", {
+      id, type: s.kind === "secret" ? "password" : s.kind === "int" || s.kind === "number" ? "number" : "text",
+      value: v, placeholder: s.default || (s.kind === "url" ? "https://" : ""),
+      min: s.kind === "int" || s.kind === "number" ? "0" : null, step: s.kind === "number" ? "any" : null,
+      spellcheck: "false",
+    });
+    input.addEventListener("change", () => set(input.value.trim()));
+    if (s.kind !== "secret") return input;
+    const gen = el("button", { type: "button", text: "Generate" });
+    gen.addEventListener("click", () => {
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      set(btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+    });
+    const show = el("button", { type: "button", text: "Show" });
+    show.addEventListener("click", () => { input.type = input.type === "password" ? "text" : "password"; show.textContent = input.type === "password" ? "Show" : "Hide"; });
+    return el("div", { class: "row" }, input, gen, show);
+  }
+  function renderForm() {
+    const form = $("form");
+    const focus = document.activeElement?.id;
+    form.replaceChildren();
+    for (const g of DATA.groups) {
+      const items = SETTINGS.filter((s) => s.group === g && applies(s) && (state.advanced || !s.advanced || changed(s)));
+      if (!items.length) continue;
+      const fs = el("fieldset", {}, el("legend", { text: g }));
+      for (const s of items) {
+        const d = defaultFor(s);
+        const def = s.kind === "tiers" ? "default: all" : d ? `default: ${s.kind === "secret" ? "(insecure placeholder)" : d}${d !== s.default ? " on a shared server" : ""}` : s.required ? "required" : "default: empty";
+        fs.append(el("div", { class: `field${changed(s) ? " changed" : ""}` },
+          el("div", { class: "top" }, el("span", { class: "name", text: s.name }), el("span", { class: "def", text: def })),
+          el("p", { class: "help", text: s.help }),
+          control(s)));
+      }
+      form.append(fs);
+    }
+    if (focus && $(focus)) $(focus).focus();
+  }
+
+  // --- outputs ----------------------------------------------------------------------
+  const tiersValue = () => (state.values.MCP_TIERS === "none" ? "" : state.values.MCP_TIERS);
+  const valueOf = (s) => (s.name === "MCP_TIERS" ? tiersValue() : state.values[s.name]);
+  function envText() {
+    const lines = ["# SAS Viya MCP Server — written by the configuration builder"];
+    let group = "";
+    for (const s of emitted()) {
+      if (s.group !== group) { lines.push("", `# ${s.group}`); group = s.group; }
+      lines.push(`${s.name}=${valueOf(s)}`);
+    }
+    return lines.join("\n") + "\n";
+  }
+  function yamlScalar(s, v) {
+    if (s.kind === "bool") return v === "true" ? "true" : "false";
+    if ((s.kind === "int" || s.kind === "number") && v !== "" && !isNaN(+v)) return String(+v);
+    return JSON.stringify(v);
+  }
+  function helmText() {
+    const tree = {};
+    const extra = [];
+    for (const s of SETTINGS) {
+      if (!applies(s)) continue;
+      const v = valueOf(s);
+      if (s.helm) {
+        if (s.name === "MCP_BASE_URL" && !v) continue;
+        if (s.name === "MCP_SIGNING_KEY" && v === s.default) continue;
+        if (s.helm.startsWith("telemetry.") && s.name !== "COLLECTION_MODE" && state.values.COLLECTION_MODE !== "true") continue;
+        const keys = s.helm.split(".");
+        let node = tree;
+        for (const k of keys.slice(0, -1)) node = node[k] ??= {};
+        node[keys.at(-1)] = yamlScalar(s, v);
+      } else if (differsFromServer(s)) {
+        extra.push(s);
+      }
+    }
+    const out = ["# values.yaml for deploy/helm/sas-mcp-server — written by the configuration builder",
+      "# Every setting the chart maps is listed, because some chart defaults differ from the server's.",
+      "# Still yours to set: ingress.host, ingress.tls and the rest of the deployment."];
+    const walk = (node, depth) => {
+      for (const [k, v] of Object.entries(node)) {
+        if (typeof v === "object") { out.push(`${"  ".repeat(depth)}${k}:`); walk(v, depth + 1); }
+        else out.push(`${"  ".repeat(depth)}${k}: ${v}`);
+      }
+    };
+    walk(tree, 0);
+    if (state.values.MCP_SIGNING_KEY !== BY.MCP_SIGNING_KEY.default) {
+      out.push("# signingKey.value works, but a Kubernetes Secret is better: signingKey.existingSecret.");
+    }
+    if (extra.length) {
+      out.push("extraEnv:");
+      for (const s of extra) out.push(`  - name: ${s.name}`, `    value: ${JSON.stringify(valueOf(s))}`);
+    }
+    return out.join("\n") + "\n";
+  }
+  function clientText() {
+    const env = {};
+    for (const s of emitted()) env[s.name] = valueOf(s);
+    const entry = { command: "uv", args: ["run", "--no-sync", "app-stdio"], cwd: "/path/to/sas-mcp-server", env };
+    return JSON.stringify({ mcpServers: { "sas-viya": entry } }, null, 2) + "\n";
+  }
+  const TABS = () => state.mode === "http"
+    ? [["env", ".env"], ["helm", "Helm values"]]
+    : [["env", ".env"], ["client", "MCP client (stdio)"]];
+  function renderOutput() {
+    const tabs = TABS();
+    if (!tabs.some(([id]) => id === state.tab)) state.tab = "env";
+    $("tabs").replaceChildren(...tabs.map(([id, label]) => {
+      const b = el("button", { type: "button", role: "tab", "aria-selected": String(id === state.tab), text: label });
+      b.addEventListener("click", () => { state.tab = id; renderOutput(); });
+      return b;
+    }));
+    $("output").textContent = state.tab === "helm" ? helmText() : state.tab === "client" ? clientText() : envText();
+  }
+
+  // --- notes ------------------------------------------------------------------------
+  function notes() {
+    const v = state.values, out = [];
+    const http = state.mode === "http";
+    const connect = http && v.POSIT_CONNECT_OAUTH === "true";  // Connect signs clients in: no OAuth proxy
+    if (!v.VIYA_ENDPOINT) out.push(["bad", "VIYA_ENDPOINT is required: the server won't start without it."]);
+    else if (!/^https?:\/\/[^\s/]+/.test(v.VIYA_ENDPOINT)) out.push(["bad", "VIYA_ENDPOINT must be a full address, such as https://viya.example.com."]);
+    if (v.MCP_TIERS === "none") out.push(["bad", "Choose at least one tier of tools."]);
+    const tiers = parseTiers(tiersValue());
+    if (tiers.has(10) && !tiers.has(7)) out.push(["warn", "Tier 10 builds on Tier 7: without it, what Tier 10 creates can't be used in a decision flow or listed. Add Tier 7."]);
+    if (http && !connect && v.MCP_SIGNING_KEY === BY.MCP_SIGNING_KEY.default) out.push(["warn", "MCP_SIGNING_KEY is the public placeholder. Anyone could forge this server's tokens: generate a key for any shared deployment."]);
+    if (http && !connect && !v.MCP_BASE_URL) out.push(["info", "Without MCP_BASE_URL, only this machine can sign in. Set it to the address clients use."]);
+    if (http && v.MCP_BASE_URL && !/^https?:\/\//.test(v.MCP_BASE_URL)) out.push(["bad", "MCP_BASE_URL must be a full address, such as https://sas-mcp.example.com."]);
+    if (http && v.MCP_BASE_URL && v.MCP_BASE_URL.startsWith("http://") && !/localhost|127\.0\.0\.1/.test(v.MCP_BASE_URL)) out.push(["warn", "MCP_BASE_URL uses http://. Sign-in tokens would cross the network unencrypted."]);
+    if (http && v.MCP_OAUTH_CLIENT_SECRETS === "true" && v.MCP_STATELESS_HTTP !== "true") out.push(["info", "Microsoft 365 Copilot also needs MCP_STATELESS_HTTP."]);
+    if (v.SSL_VERIFY === "false") out.push(["warn", "TLS certificate checks are off for every Viya call. Use this only with a self-signed certificate you trust."]);
+    if (v.VIYA_AUTH === "false") out.push(["warn", "VIYA_AUTH is off: nobody signs in, and calls reach Viya without a token."]);
+    if (connect && v.ALLOW_RAW_BEARER === "true") out.push(["bad", "POSIT_CONNECT_OAUTH can't be combined with ALLOW_RAW_BEARER: the server won't start. Turn one off."]);
+    if (connect && v.VIYA_AUTH === "false") out.push(["bad", "POSIT_CONNECT_OAUTH needs VIYA_AUTH on: the server won't start without it."]);
+    if (connect) out.push(["info", "On Posit Connect, Connect signs clients in and the server's own OAuth settings don't apply. deploy/POSIT-CONNECT.md covers the setup."]);
+    if (http && !connect && v.ALLOW_RAW_BEARER === "true") out.push(["warn", "ALLOW_RAW_BEARER accepts any token this Viya signed, including tokens issued to other applications, with no consent step."]);
+    if (http && v.ALLOW_LOCAL_FILE_UPLOAD === "true") out.push(["info", "On a shared server, ALLOW_LOCAL_FILE_UPLOAD lets the tools read files on the server's disk."]);
+    if (v.MCP_APPS === "false" && v.MCP_EMAIL_DRAFT !== "off") out.push(["info", "MCP_EMAIL_DRAFT has no effect while the views are off."]);
+    if (v.HTTP_DEBUG === "true") out.push(["warn", "The HTTP debug trace records table rows and SAS code. Turn it off when you're done."]);
+    if (v.COLLECTION_MODE === "true") out.push(["warn", "Usage collection records your tool arguments. Read the consent notes in .env.sample first."]);
+    return out;
+  }
+  function renderSide() {
+    const n = toolCount();
+    const ro = state.values.MCP_READ_ONLY === "true";
+    const tiers = parseTiers(tiersValue());
+    $("summary").replaceChildren(
+      el("p", {}, document.createTextNode("Offers "), el("b", { text: String(Math.max(n, 0)) }),
+        document.createTextNode(` ${ro ? "read-only " : ""}tools from ${tiers.size} of ${TIERS.length} tiers`)),
+      el("p", { class: "small", text: `${emitted().length} settings in the .env · ${state.mode === "http" ? "shared server over HTTP" : "stdio, started by your MCP client"}` }));
+    $("notes").replaceChildren(...notes().map(([kind, text]) => el("div", { class: `note ${kind}`, text })));
+  }
+
+  // --- wiring -----------------------------------------------------------------------
+  function render() {
+    for (const b of document.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode));
+    renderForm();
+    renderOutput();
+    renderSide();
+  }
+  for (const b of document.querySelectorAll("[data-mode]")) b.addEventListener("click", () => {
+    const next = b.dataset.mode;
+    // Settings still at the old mode's starting value move to the new mode's.
+    for (const s of SETTINGS) if (state.values[s.name] === defaultFor(s, state.mode)) state.values[s.name] = defaultFor(s, next);
+    state.mode = next;
+    render();
+  });
+  $("presets").append(...PRESETS.map((p) => {
+    const b = el("button", { type: "button", text: p.label });
+    b.addEventListener("click", () => {
+      const endpoint = state.values.VIYA_ENDPOINT;
+      state.mode = p.mode;
+      state.values = { ...defaults(p.mode), VIYA_ENDPOINT: endpoint, ...p.set };
+      if (Object.keys(p.set).some((k) => BY[k]?.advanced)) { state.advanced = true; $("advanced").checked = true; }
+      render();
+    });
+    return b;
+  }));
+  $("advanced").addEventListener("change", (e) => { state.advanced = e.target.checked; render(); });
+  $("only-changed").addEventListener("change", (e) => { state.onlyChanged = e.target.checked; render(); });
+  $("reset").addEventListener("click", () => { state.values = defaults(state.mode); render(); });
+  $("copy").addEventListener("click", async () => {
+    const text = $("output").textContent;
+    try { await navigator.clipboard.writeText(text); $("copied").textContent = "Copied."; }
+    catch {
+      const r = document.createRange(); r.selectNodeContents($("output"));
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      $("copied").textContent = "Selected: press Ctrl+C.";
+    }
+  });
+  render();
+})();
+</script>
+</body>
+</html>

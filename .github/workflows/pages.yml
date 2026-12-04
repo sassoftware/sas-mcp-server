@@ -1,0 +1,51 @@
+# Publishes the configuration builder to GitHub Pages:
+# https://sassoftware.github.io/sas-mcp-server/
+#
+# On each release tag, so the page lists the settings of the server people can
+# pull; run it by hand to republish between releases. The page is the committed
+# examples/config-builder.html, which a unit test keeps in step with
+# settings_catalog.py.
+name: Publish configuration builder to GitHub Pages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp examples/config-builder.html _site/index.html
+          touch _site/.nojekyll
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

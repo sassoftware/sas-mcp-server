@@ -32,6 +32,7 @@ from .config import (
     VIYA_ENDPOINT,
     viya_auth,
 )
+from .config_builder import ConfigBuilderMiddleware
 from .exceptions import AuthenticationError
 from .helpers.telemetry_helpers import server_version
 from .http_debug import install_http_debug
@@ -173,5 +174,8 @@ if MCP_LANDING_PAGE:
     _http_middleware.append(
         StarletteMiddleware(LandingPageMiddleware, path=MCP_PATH, facts=_landing_facts)
     )
+    # The configuration builder at <MCP path>/config: a static page, behind the
+    # same switch as the landing page because it is the same kind of thing.
+    _http_middleware.append(StarletteMiddleware(ConfigBuilderMiddleware, path=MCP_PATH))
 
 app = mcp.http_app(middleware=_http_middleware or None, stateless_http=MCP_STATELESS_HTTP)
