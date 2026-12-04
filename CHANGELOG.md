@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.25.1] - 2026-12-04
+
+### Fixed
+- **GitHub Copilot can connect to the stdio server.** (#85) Copilot (VS Code and the CLI) first sends a `server/discover` request from the 2026-07-28 protocol and, when that fails, falls back to the `initialize` handshake on the same connection. The MCP SDK's stdio loop locked the connection to the 2026-07-28 protocol on that first request, so it refused the `initialize` that followed with error -32022 and Copilot could not connect. The stdio server now serves only the handshake protocol, as the HTTP server already did: `server/discover` gets "method not found" (-32601), as from any server that predates 2026-07-28, and Copilot's `initialize` negotiates 2025-11-25. HTTP mode was not affected. Thanks to @svenjoel for the report and the analysis.
+
 ## [1.25.0] - 2026-12-03
 
 ### Added
