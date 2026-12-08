@@ -323,14 +323,16 @@ class FakeCatalog:
             return self._resp({"items": hits})
         if path == "/compute/contexts":
             return self._resp({"items": [{"id": "ctx-1"}]})
+        if path.endswith("/history"):
+            return self._resp({"items": self.tables[path.split("/")[-2]].get("history", [])})
         iid = path.rsplit("/", 1)[-1]
         if iid in self.tables:
             t = self.tables[iid]
             rels = [{"definition": "dataSetDataFields", "endpointId": c["id"]} for c in t["columns"]]
             if t.get("review"):
                 rels.append({"definition": "dataSetDataSetAnnotations", "endpointId": f"{iid}-note"})
-            return self._resp({"id": iid, "resourceId": t["uri"], "attributes": {"analysisTimeStamp": t["analysed"]},
-                               "relationships": rels})
+            attrs = {"analysisTimeStamp": t["analysed"], "reviewStatus": t.get("status", "none")}
+            return self._resp({"id": iid, "resourceId": t["uri"], "attributes": attrs, "relationships": rels})
         if iid.endswith("-note"):
             return self._resp({"attributes": self.tables[iid[:-5]]["review"]})
         return self._resp({}, 404)
@@ -398,6 +400,27 @@ async def test_resolver_caches_per_user_and_never_caches_failures(catalog):
     catalog.status = 200
     [ok] = await fresh.facts([ref], "tok", "alice")
     assert not ok.error
+
+
+async def test_resolver_prefers_the_tables_own_review_status_with_its_time_from_history(catalog):
+    # Set today, the status is the table's own attribute and its history says when;
+    # the older annotation's approval no longer counts.
+    def entry(at: str, status: str, who: str = "steward") -> dict:
+        return {"modifiedTimeStamp": at, "modifiedBy": who, "attributes": {"reviewStatus": status}}
+
+    catalog.tables["t-emp"] = {**HR_EMP, "status": "flagged", "history": [
+        entry("2026-12-08T15:04:34Z", "flagged", "gerdaw"), entry("2026-12-08T15:04:30Z", "flagged", "gerdaw"),
+        entry("2026-12-08T15:04:21Z", "review"), entry("2026-12-08T15:00:51Z", "approved")]}
+    [found] = await CatalogResolver(EP).facts([TableRef("catalog", instance_id="t-emp")], "tok", "alice")
+    assert found.approval == Approval("flagged", datetime(2026, 12, 8, 15, 4, 30, tzinfo=UTC), "gerdaw")
+    verdict = decide_table(GateSettings(tags=ALL, on_flagged="approved"), found)
+    assert verdict.outcome == BLOCK and "review status: flagged" in verdict.reasons[0]
+    # A table whose own status is none never asks for its history.
+    catalog.tables["t-emp"] = HR_EMP
+    catalog.requests.clear()
+    [found] = await CatalogResolver(EP).facts([TableRef("catalog", instance_id="t-emp")], "tok", "alice")
+    assert found.approval is not None and found.approval.status == "approved"
+    assert not any(r.endswith("/history?") for r in catalog.requests)
 
 
 async def test_resolver_reports_a_table_the_catalog_does_not_know(catalog):

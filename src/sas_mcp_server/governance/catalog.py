@@ -13,8 +13,12 @@ these on separate instances, so one uncached lookup is three round trips:
 2. read the table's detail representation, which lists its column instances
    (``dataSetDataFields``) and review annotation (``dataSetDataSetAnnotations``);
 3. read all the columns in one ``in(id, ...)`` request and, at the same time,
-   the review annotation. The table's own ``reviewStatus`` attribute stays
-   ``none`` even on an approved table: the status lives on the annotation.
+   the review status. SAS Data Governance keeps it in one of two places. A
+   status set today is the table's own ``reviewStatus`` attribute; it carries
+   no time, so the time and reviewer come from the table's history (one more
+   request, only when the status isn't ``none``). Older approvals sit on a
+   review annotation (``reviewStatus``, ``reviewTimestamp``, ``reviewer``)
+   while the table's own attribute says ``none``. The table's own status wins.
 
 Names are matched in their given, upper and lower case, because CAS and SAS
 names are case-insensitive but the catalog's filters are not. A SAS library
@@ -217,6 +221,23 @@ class CatalogResolver:
                 return own
         return tables
 
+    async def _status_change(self, client: httpx.AsyncClient, instance_id: str, status: str) -> Approval | None:
+        """The table's own review status, and when and by whom it was set.
+
+        The table records no review time, so it comes from the instance's
+        history (newest first): the oldest entry of the leading run that
+        already carries the current status.
+        """
+        if not status or status == "none":
+            return None
+        data = await self._get(client, f"/catalog/instances/{instance_id}/history", params={"limit": 50})
+        reviewed, reviewer = None, ""
+        for item in data.get("items") or []:
+            if str((item.get("attributes") or {}).get("reviewStatus") or "").lower() != status:
+                break
+            reviewed, reviewer = parse_time(item.get("modifiedTimeStamp")), str(item.get("modifiedBy") or "")
+        return Approval(status=status, reviewed=reviewed, reviewer=reviewer)
+
     async def _table(self, client: httpx.AsyncClient, instance_id: str, fallback: str) -> TableFacts:
         table = await self._get(client, f"/catalog/instances/{instance_id}", detail=True)
         if not table:
@@ -227,12 +248,14 @@ class CatalogResolver:
         column_ids = [str(r["endpointId"]) for r in rels if r.get("definition") == "dataSetDataFields"]
         note_ids = [str(r["endpointId"]) for r in rels if r.get("definition") == "dataSetDataSetAnnotations"]
         chunks = [column_ids[k:k + _COLUMNS_PER_REQUEST] for k in range(0, len(column_ids), _COLUMNS_PER_REQUEST)]
-        column_pages, notes = await asyncio.gather(
+        table_status = str((table.get("attributes") or {}).get("reviewStatus") or "").lower()
+        column_pages, notes, status_change = await asyncio.gather(
             asyncio.gather(*(
                 self._instances(client, "in(id," + ",".join(f"'{i}'" for i in chunk) + ")", limit=len(chunk))
                 for chunk in chunks
             )),
             asyncio.gather(*(self._get(client, f"/catalog/instances/{n}") for n in note_ids)),
+            self._status_change(client, instance_id, table_status),
         )
         columns = []
         for page in column_pages:
@@ -248,8 +271,11 @@ class CatalogResolver:
                 ))
         if len(columns) < len(column_ids):
             raise CatalogError(f"read {len(columns)} of {len(column_ids)} columns of {label}")
-        approval = None
-        for note in notes:
+        # The status as SAS Data Governance sets it today, on the table itself.
+        # Earlier releases kept it on a review annotation; those approvals
+        # still count while the table's own status says nothing.
+        approval = status_change
+        for note in notes if approval is None else ():
             attrs = note.get("attributes") or {}
             status = str(attrs.get("reviewStatus") or "").lower()
             if status and status != "none":
