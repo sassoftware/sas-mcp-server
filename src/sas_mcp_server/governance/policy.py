@@ -37,7 +37,7 @@ class GateSettings:
     tags: frozenset[str]
     mode: str = "enforce"
     on_flagged: str = "block"
-    approved_status: str = "approved"
+    approved_status: frozenset[str] = frozenset({"approved"})
     approval_valid: str = "structure"
     approval_max_age_days: int = 0
     on_unanalyzed: str = "block"
@@ -57,13 +57,19 @@ class GateSettings:
 
 @dataclass(frozen=True)
 class ColumnFact:
-    """One column as the catalog describes it."""
+    """One column as the catalog describes it.
+
+    ``privacy`` is the tag in effect: the one a steward set by hand, else the
+    analysis's. ``assigned`` is when a steward last set the column's type by
+    hand, which changes neither ``created`` nor ``modified``.
+    """
 
     name: str
     privacy: str | None = None
     analysed: bool = True
     created: datetime | None = None
     modified: datetime | None = None
+    assigned: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -132,7 +138,7 @@ def approval_holds(settings: GateSettings, facts: TableFacts, tagged: list[Colum
                    now: datetime | None = None) -> tuple[bool, str]:
     """Whether a steward's approval of *facts* still counts, and why (not)."""
     approval = facts.approval
-    if approval is None or approval.status != settings.approved_status:
+    if approval is None or approval.status not in settings.approved_status:
         status = approval.status if approval and approval.status not in ("", "none") else ""
         return False, f"not approved (review status: {status})" if status else "not approved"
     when = approval.reviewed
@@ -145,10 +151,12 @@ def approval_holds(settings: GateSettings, facts: TableFacts, tagged: list[Colum
         if when is None or (facts.analysed is not None and facts.analysed > when):
             return False, f"analysed again since the approval of {_date(when)}"
     elif settings.approval_valid == "structure":
+        # Only columns tagged now count: a tag a steward took away after the
+        # approval leaves it standing, one added or changed voids it.
         changed = [c.name for c in tagged
-                   if when is None or any(t is not None and t > when for t in (c.created, c.modified))]
+                   if when is None or any(t is not None and t > when for t in (c.created, c.modified, c.assigned))]
         if changed:
-            return False, f"{', '.join(changed)} added or changed after the approval of {_date(when)}"
+            return False, f"{', '.join(changed)} added, changed or retyped after the approval of {_date(when)}"
     return True, f"approved on {_date(when)}"
 
 

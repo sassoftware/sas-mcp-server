@@ -276,7 +276,11 @@ MCP_GOVERNANCE_MODE = _choice("MCP_GOVERNANCE_MODE", os.getenv("MCP_GOVERNANCE_M
 MCP_GOVERNANCE_ON_FLAGGED = _choice(
     "MCP_GOVERNANCE_ON_FLAGGED", os.getenv("MCP_GOVERNANCE_ON_FLAGGED"), _GOV_FLAGGED, "block"
 )
-MCP_GOVERNANCE_APPROVED_STATUS = os.getenv("MCP_GOVERNANCE_APPROVED_STATUS", "").strip().lower() or "approved"
+# Review statuses that count as approved, comma-separated; every other status
+# (review, flagged, warning, none, or one a later release adds) does not.
+MCP_GOVERNANCE_APPROVED_STATUS = ",".join(dict.fromkeys(
+    s.strip().lower() for s in os.getenv("MCP_GOVERNANCE_APPROVED_STATUS", "").split(",") if s.strip()
+)) or "approved"
 MCP_GOVERNANCE_APPROVAL_VALID = _choice(
     "MCP_GOVERNANCE_APPROVAL_VALID", os.getenv("MCP_GOVERNANCE_APPROVAL_VALID"), _GOV_VALIDITY, "structure"
 )

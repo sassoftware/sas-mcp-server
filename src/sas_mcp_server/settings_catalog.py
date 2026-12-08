@@ -167,11 +167,12 @@ SETTINGS: tuple[Setting, ...] = (
             "(approved), or run it with a note.",
             choices=("block", "approved", "note")),
     Setting("MCP_GOVERNANCE_APPROVAL_VALID", G_GOVERN, "choice", "structure",
-            "When an approval stops counting: when a tagged column is added or changed after it (structure), "
-            "after any new analysis (analysis), or never (always).",
+            "When an approval stops counting: when a column gets a tag after it, by analysis or by a steward "
+            "setting its type by hand (structure), after any new analysis (analysis), or never (always).",
             choices=("structure", "analysis", "always"), advanced=True),
     Setting("MCP_GOVERNANCE_APPROVED_STATUS", G_GOVERN, "text", "approved",
-            "The review status that counts as approved.", advanced=True),
+            "Review statuses that count as approved, comma-separated. Every other status (review, flagged, "
+            "warning, none) does not.", advanced=True),
     Setting("MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS", G_GOVERN, "int", "0",
             "Days an approval counts before a steward must approve again. 0 means no limit.", advanced=True),
     Setting("MCP_GOVERNANCE_ON_UNANALYZED", G_GOVERN, "choice", "block",

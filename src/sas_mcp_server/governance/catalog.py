@@ -19,6 +19,10 @@ these on separate instances, so one uncached lookup is three round trips:
    request, only when the status isn't ``none``). Older approvals sit on a
    review annotation (``reviewStatus``, ``reviewTimestamp``, ``reviewer``)
    while the table's own attribute says ``none``. The table's own status wins.
+   Also at the same time, the column types a steward set by hand: links
+   marked ``userAssigned`` from a column to a semantic term, which leave the
+   column's own ``informationPrivacy`` as the analysis set it. The gate trusts
+   them as set on purpose: the term's tag replaces the column's.
 
 Names are matched in their given, upper and lower case, because CAS and SAS
 names are case-insensitive but the catalog's filters are not. A SAS library
@@ -32,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -44,6 +49,11 @@ from .policy import Approval, ColumnFact, TableFacts
 _DETAIL = "application/vnd.sas.metadata.instance.entity.detail+json"
 _ADHOC = "application/vnd.sas.metadata.bot.adhoc+json"
 _COLUMNS_PER_REQUEST = 40
+#: Hand-set type links read per request; a column rarely has more than one.
+_LINKS_PER_REQUEST = 200
+_RELATIONSHIP = "application/vnd.sas.metadata.instance.relationship+json"
+#: The tags a column can carry; any other term privacy (notSensitive) is none.
+_TAGS = ("private", "sensitive", "candidate")
 _LOOKUP_TIMEOUT = 30.0
 _CACHE_SIZE = 2048
 
@@ -152,11 +162,14 @@ class CatalogResolver:
         self._cache[key] = (time.monotonic(), value)
 
     async def _get(self, client: httpx.AsyncClient, path: str, *, params: dict[str, Any] | None = None,
-                   detail: bool = False) -> dict[str, Any]:
+                   detail: bool = False, item: str = "") -> dict[str, Any]:
+        headers = {"Accept": _DETAIL if detail else "application/json"}
+        if item:
+            headers["Accept-Item"] = item
         resp = await client.get(
             f"{self._endpoint}{path}",
             params=params,
-            headers={"Accept": _DETAIL if detail else "application/json"},
+            headers=headers,
             timeout=_LOOKUP_TIMEOUT,
         )
         if resp.status_code == 404 and detail:
@@ -167,9 +180,48 @@ class CatalogResolver:
             raise CatalogError(f"HTTP {resp.status_code} from {path}")
         return resp.json()
 
-    async def _instances(self, client: httpx.AsyncClient, flt: str, limit: int = 20) -> list[dict[str, Any]]:
-        data = await self._get(client, "/catalog/instances", params={"filter": flt, "limit": limit})
+    async def _instances(self, client: httpx.AsyncClient, flt: str, limit: int = 20,
+                         item: str = "") -> list[dict[str, Any]]:
+        data = await self._get(client, "/catalog/instances", params={"filter": flt, "limit": limit}, item=item)
         return list(data.get("items") or [])
+
+    async def _hand_set_types(self, client: httpx.AsyncClient,
+                              chunks: list[list[str]]) -> dict[str, tuple[datetime | None, str | None]]:
+        """The type a steward set by hand on each column: when, and its tag.
+
+        A hand-set type is a ``semanticClassifications`` relationship marked
+        ``userAssigned`` from the column to a semantic term; it leaves the
+        column's own ``informationPrivacy`` (the analysis's pick) as it was.
+        The latest such link per column wins. Returns column ID -> (time,
+        tag), the tag ``None`` for a term that isn't sensitive.
+        """
+        pages = await asyncio.gather(*(
+            self._instances(
+                client,
+                "and(eq(definition,'semanticClassifications'),eq(attributes.userAssigned,true),in(endpoint1Id,"
+                + ",".join(f"'{i}'" for i in chunk) + "))",
+                limit=_LINKS_PER_REQUEST, item=_RELATIONSHIP,
+            )
+            for chunk in chunks
+        ))
+        latest: dict[str, tuple[datetime | None, str]] = {}
+        for link in (link for page in pages for link in page):
+            column, term = str(link.get("endpoint1Id") or ""), str(link.get("endpoint2Id") or "")
+            when = parse_time(link.get("creationTimeStamp"))
+            held = latest.get(column)
+            if column and term and (held is None or (when and (held[0] is None or when > held[0]))):
+                latest[column] = (when, term)
+        if not latest:
+            return {}
+        term_ids = sorted({term for _, term in latest.values()})
+        terms = await self._instances(client, "in(id," + ",".join(f"'{t}'" for t in term_ids) + ")",
+                                      limit=len(term_ids))
+        tags = {str(t.get("id")): str((t.get("attributes") or {}).get("informationPrivacy") or "").lower()
+                for t in terms}
+        if len(tags) < len(term_ids):
+            raise CatalogError(f"read {len(tags)} of {len(term_ids)} hand-set column types")
+        return {column: (when, tags[term] if tags[term] in _TAGS else None)
+                for column, (when, term) in latest.items()}
 
     async def _context_id(self, client: httpx.AsyncClient, name: str) -> str:
         if name not in self._contexts:
@@ -249,26 +301,33 @@ class CatalogResolver:
         note_ids = [str(r["endpointId"]) for r in rels if r.get("definition") == "dataSetDataSetAnnotations"]
         chunks = [column_ids[k:k + _COLUMNS_PER_REQUEST] for k in range(0, len(column_ids), _COLUMNS_PER_REQUEST)]
         table_status = str((table.get("attributes") or {}).get("reviewStatus") or "").lower()
-        column_pages, notes, status_change = await asyncio.gather(
+        column_pages, notes, status_change, hand_set = await asyncio.gather(
             asyncio.gather(*(
                 self._instances(client, "in(id," + ",".join(f"'{i}'" for i in chunk) + ")", limit=len(chunk))
                 for chunk in chunks
             )),
             asyncio.gather(*(self._get(client, f"/catalog/instances/{n}") for n in note_ids)),
             self._status_change(client, instance_id, table_status),
+            self._hand_set_types(client, chunks),
         )
         columns = []
         for page in column_pages:
             for col in page:
                 attrs = col.get("attributes") or {}
                 privacy = attrs.get("informationPrivacy")
-                columns.append(ColumnFact(
+                fact = ColumnFact(
                     name=str(col.get("name", "")),
                     privacy=str(privacy).lower() if privacy else None,
                     analysed=bool(attrs.get("analysisTimeStamp")),
                     created=parse_time(col.get("creationTimeStamp")),
                     modified=parse_time(col.get("modifiedTimeStamp")),
-                ))
+                )
+                if str(col.get("id")) in hand_set:
+                    # Trusted as set on purpose: a steward's type replaces the
+                    # analysis's, and counts as a classification of its own.
+                    assigned, tag = hand_set[str(col.get("id"))]
+                    fact = replace(fact, privacy=tag, analysed=True, assigned=assigned)
+                columns.append(fact)
         if len(columns) < len(column_ids):
             raise CatalogError(f"read {len(columns)} of {len(column_ids)} columns of {label}")
         # The status as SAS Data Governance sets it today, on the table itself.

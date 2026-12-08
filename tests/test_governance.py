@@ -89,10 +89,26 @@ def test_another_review_status_is_not_approval():
     assert "review status: review" in verdict.reasons[0]
 
 
-def test_the_approved_status_is_configurable():
-    table = facts(col("AGE", "private"), approval=Approval("certified", LATER))
-    s = GateSettings(tags=ALL, on_flagged="approved", approved_status="certified")
-    assert decide_table(s, table).outcome == ALLOW
+def test_the_approved_statuses_are_a_list_and_every_other_status_blocks():
+    s = GateSettings(tags=ALL, on_flagged="approved", approved_status=frozenset({"approved", "certified"}))
+    for status, outcome in (("approved", ALLOW), ("certified", ALLOW), ("warning", BLOCK), ("flagged", BLOCK),
+                            ("review", BLOCK), ("none", BLOCK), ("something-new", BLOCK)):
+        table = facts(col("AGE", "private"), approval=Approval(status, LATER))
+        assert decide_table(s, table).outcome == outcome, status
+
+
+def test_structure_rule_counts_a_type_set_by_hand_after_the_approval():
+    approved = Approval("approved", LATER)
+    s = GateSettings(tags=ALL, on_flagged="approved")
+    after = LATER + timedelta(hours=1)
+    # A plain column a steward typed as private after the approval voids it ...
+    retyped = ColumnFact("NOTE", "private", created=T0, modified=T0, assigned=after)
+    verdict = decide_table(s, facts(col("AGE", "private"), retyped, approval=approved))
+    assert verdict.outcome == BLOCK and "NOTE added, changed or retyped after" in verdict.reasons[0]
+    # ... a tag taken away after it doesn't, and one set before it doesn't either.
+    untagged = ColumnFact("FIRST_NAME", None, created=T0, modified=T0, assigned=after)
+    earlier = ColumnFact("IP", "candidate", created=T0, modified=T0, assigned=T0 + timedelta(days=1))
+    assert decide_table(s, facts(col("AGE", "private"), untagged, earlier, approval=approved)).outcome == ALLOW
 
 
 def test_structure_rule_keeps_approval_after_a_new_analysis_that_changed_nothing():
@@ -105,7 +121,7 @@ def test_structure_rule_voids_approval_when_a_tagged_column_changed():
     table = facts(col("AGE", "private"), new, approval=Approval("approved", LATER))
     verdict = decide_table(GateSettings(tags=ALL, on_flagged="approved"), table)
     assert verdict.outcome == BLOCK
-    assert "IBAN added or changed after the approval of 2026-10-31" in verdict.reasons[0]
+    assert "IBAN added, changed or retyped after the approval of 2026-10-31" in verdict.reasons[0]
 
 
 def test_structure_rule_ignores_a_new_untagged_column():
@@ -301,6 +317,8 @@ class FakeCatalog:
         self.status = status
         self.requests: list[str] = []
         self.posted: list[dict] = []
+        self.links: list[dict] = []  # hand-set types: endpoint1Id (column), endpoint2Id (term), creationTimeStamp
+        self.terms: dict[str, str] = {}  # term id -> informationPrivacy
 
     def _resp(self, body: Any, status: int | None = None) -> MagicMock:
         resp = MagicMock(status_code=status or self.status)
@@ -314,9 +332,14 @@ class FakeCatalog:
         if self.status != 200:
             return self._resp({})
         if path == "/catalog/instances":
+            if flt.startswith("and(eq(definition,'semanticClassifications')"):
+                assert (headers or {}).get("Accept-Item", "").endswith("relationship+json")
+                return self._resp({"items": [k for k in self.links if f"'{k['endpoint1Id']}'" in flt]})
             if flt.startswith("in(id,"):
-                return self._resp({"items": [c for t in self.tables.values() for c in t["columns"]
-                                             if f"'{c['id']}'" in flt]})
+                terms = [{"id": i, "attributes": {"informationPrivacy": p}} for i, p in self.terms.items()
+                         if f"'{i}'" in flt]
+                return self._resp({"items": terms + [c for t in self.tables.values() for c in t["columns"]
+                                                     if f"'{c['id']}'" in flt]})
             tails = re.findall(r"endsWith\(resourceId,'([^']*)'\)", flt)
             hits = [{"id": iid} for iid, t in self.tables.items()
                     if f"'{t['uri']}'" in flt or any(t["uri"].endswith(tail) for tail in tails)]
@@ -421,6 +444,28 @@ async def test_resolver_prefers_the_tables_own_review_status_with_its_time_from_
     [found] = await CatalogResolver(EP).facts([TableRef("catalog", instance_id="t-emp")], "tok", "alice")
     assert found.approval is not None and found.approval.status == "approved"
     assert not any(r.endswith("/history?") for r in catalog.requests)
+
+
+async def test_resolver_trusts_a_type_set_by_hand_over_the_analysis(catalog):
+    # AGE (analysed private) retyped by hand to a term that isn't sensitive, then
+    # DEPT (analysed plain) retyped twice; the latest link wins.
+    catalog.terms = {"term-none": "notSensitive", "term-cand": "candidate", "term-priv": "PRIVATE"}
+    catalog.links = [
+        {"endpoint1Id": "c1", "endpoint2Id": "term-none", "creationTimeStamp": "2026-11-02T00:00:00Z"},
+        {"endpoint1Id": "c2", "endpoint2Id": "term-priv", "creationTimeStamp": "2026-11-03T00:00:00Z"},
+        {"endpoint1Id": "c2", "endpoint2Id": "term-cand", "creationTimeStamp": "2026-11-04T00:00:00Z"},
+    ]
+    [found] = await CatalogResolver(EP).facts([TableRef("catalog", instance_id="t-emp")], "tok", "alice")
+    by_name = {c.name: c for c in found.columns}
+    assert by_name["AGE"].privacy is None and by_name["AGE"].assigned == datetime(2026, 11, 2, tzinfo=UTC)
+    assert by_name["DEPT"].privacy == "candidate" and by_name["DEPT"].assigned == datetime(2026, 11, 4, tzinfo=UTC)
+    # Approved 2026-10-05: DEPT got its tag afterwards, so the approval no longer counts.
+    verdict = decide_table(GateSettings(tags=ALL, on_flagged="approved"), found)
+    assert verdict.outcome == BLOCK and "DEPT added, changed or retyped" in verdict.reasons[0]
+    # Without hand-set links, no term is read.
+    catalog.links, catalog.requests[:] = [], []
+    await CatalogResolver(EP).facts([TableRef("catalog", instance_id="t-emp")], "tok", "alice")
+    assert not any("term-" in r for r in catalog.requests)
 
 
 async def test_resolver_reports_a_table_the_catalog_does_not_know(catalog):
@@ -601,9 +646,11 @@ def test_settings_are_checked_at_startup(monkeypatch):
                 importlib.reload(config)
             monkeypatch.delenv(name)
         monkeypatch.setenv("MCP_GOVERNANCE_PRIVACY", " Candidate , private ")
+        monkeypatch.setenv("MCP_GOVERNANCE_APPROVED_STATUS", " Certified, approved ,certified,")
         with patch("dotenv.load_dotenv"):
             importlib.reload(config)
         assert config.MCP_GOVERNANCE_PRIVACY == "private,candidate"
+        assert config.MCP_GOVERNANCE_APPROVED_STATUS == "certified,approved"
     finally:
         monkeypatch.undo()
         with patch("dotenv.load_dotenv"):

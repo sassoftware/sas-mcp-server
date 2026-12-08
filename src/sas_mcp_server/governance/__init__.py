@@ -50,7 +50,7 @@ def settings_from_config() -> GateSettings:
         tags=frozenset(t for t in config.MCP_GOVERNANCE_PRIVACY.split(",") if t),
         mode=config.MCP_GOVERNANCE_MODE,
         on_flagged=config.MCP_GOVERNANCE_ON_FLAGGED,
-        approved_status=config.MCP_GOVERNANCE_APPROVED_STATUS,
+        approved_status=frozenset(config.MCP_GOVERNANCE_APPROVED_STATUS.split(",")),
         approval_valid=config.MCP_GOVERNANCE_APPROVAL_VALID,
         approval_max_age_days=config.MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS,
         on_unanalyzed=config.MCP_GOVERNANCE_ON_UNANALYZED,
