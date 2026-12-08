@@ -216,6 +216,40 @@ A launcher that runs one server per environment can point it at the wrong one, a
 
 Read tools keep working, so `server_status` and the list and get tools can show what the server is connected to. The check uses the read-only classification above: a tool outside the read-only set is refused. Host names are compared without case, and ports only when the value names one. Unset (the default), nothing is checked. For the check to catch a wrong environment, the launcher has to set the variable from a different source than the one that chose `VIYA_ENDPOINT`, for example from the project's own setting.
 
+### Catalog privacy gate (SAS Data Governance)
+
+An administrator can keep data with private, sensitive or candidate columns away from the assistant. With `MCP_GOVERNANCE_PRIVACY` set, the server checks every table a tool call would read against SAS Data Governance before the call runs:
+
+1. **Tagged columns.** An analysed column whose `informationPrivacy` tag is one of the selected tags applies `MCP_GOVERNANCE_ON_FLAGGED`: refuse the call (`block`), allow it only while a data steward's approval of the table still counts (`approved`), or run it and add a note (`note`).
+2. **Not analysed.** A table the catalog has never analysed, a column added since the last analysis, or a table the catalog doesn't know applies `MCP_GOVERNANCE_ON_UNANALYZED`: `block`, `analyze` (refuse and start the catalog's analysis, at most one per table and `MCP_GOVERNANCE_ANALYZE_LIMIT` per hour), or `note`.
+3. **Unknown.** Data the gate can't identify applies `MCP_GOVERNANCE_ON_UNKNOWN` (`block` or `note`). For now that is SAS code (`execute_sas_code`, `submit_batch_job`), earlier output (`get_job_log`, `download_file`, `export_report`, `get_score_execution`), WORK tables and queries the gate can't read in full.
+4. **Catalog errors.** While the catalog can't be reached, `MCP_GOVERNANCE_ON_ERROR` refuses (`block`) or allows with a note (`allow`).
+
+Each table is decided on its own, then the strictest outcome wins: block, then analyze, then note, then allow. A note never weakens a block.
+
+```bash
+MCP_GOVERNANCE_PRIVACY=private,sensitive   # the tags that gate data; empty = off
+MCP_GOVERNANCE_MODE=audit                  # log every decision, refuse nothing (start here)
+MCP_GOVERNANCE_ON_FLAGGED=approved         # tagged data needs a steward's approval
+MCP_GOVERNANCE_ON_UNANALYZED=analyze       # unanalysed data starts the catalog's analysis
+```
+
+A refused call never reaches the tool. It returns the tables, the reasons, the tagged columns and a link to each table in SAS Data Governance, and it tells the assistant to explain rather than retry:
+
+```json
+{"status": "refused", "reason": "governance", "tool": "get_castable_data", "outcome": "block",
+ "gated_by": "MCP_GOVERNANCE_PRIVACY",
+ "tables": [{"table": "HR.EMPLOYEES", "outcome": "block", "reasons": ["tagged AGE (private); not approved"],
+             "tagged_columns": {"AGE": "private"}, "catalog_link": "https://viya.example.com/SASInformationCatalog/details/..."}],
+ "message": "..."}
+```
+
+**Approvals.** A steward sets a table's review status in SAS Data Governance (this needs the SAS Information Governance license and the `sas.catalog.sme` capability, which the Subject Matter Experts group has). The status that counts is `MCP_GOVERNANCE_APPROVED_STATUS` (default `approved`). By default an approval stops counting when a column with a selected tag is added or changed after it (`MCP_GOVERNANCE_APPROVAL_VALID=structure`), so a new analysis that changes nothing keeps it. `analysis` voids it after any new analysis, `always` never, and `MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS` sets a maximum age.
+
+**What is checked.** Every tool has a class by how data flows through it (rows returned, data derived, earlier output, code, user input, metadata only), in [`src/sas_mcp_server/governance/flows.py`](src/sas_mcp_server/governance/flows.py), and a test fails when a tool has none. Tools that name their tables are checked by those names, `query_data` by the tables its FedSQL reads, and report operations by the CAS tables they bind. Listings, column names and types, the glossary and decisioning content are metadata and run unchecked.
+
+**Cost.** Off, nothing: no middleware is installed and the catalog is never contacted. On, the first call that reads a table makes three or four catalog requests (about 2 seconds on our test system), and repeat calls within `MCP_GOVERNANCE_CACHE_SECONDS` (default 60) make none. Lookups run with the caller's own token, so a user who may not read a table's catalog entry is refused under `ON_ERROR=block`. Every decision is logged, in audit and enforce mode alike: `governance: block get_castable_data (user: alice) HR.EMPLOYEES: tagged AGE (private)`.
+
 ### Tool annotations (what clients are told)
 
 The same classification is **advertised** to every client as [MCP tool annotations](https://modelcontextprotocol.io/specification/2025-03-26/server/tools#tool-annotations) on each `tools/list` entry — whether or not read-only mode is on:

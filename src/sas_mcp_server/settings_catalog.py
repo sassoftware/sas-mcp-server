@@ -71,9 +71,10 @@ G_LIMITS = "Limits"
 G_STDIO = "Signing in (stdio)"
 G_DEBUG = "HTTP debug trace"
 G_COLLECT = "Usage collection"
+G_GOVERN = "Privacy gate (SAS Data Governance)"
 
 GROUPS: tuple[str, ...] = (
-    G_VIYA, G_HTTP, G_TOOLS, G_VIEWS, G_DEFAULTS, G_COMPUTE, G_LIMITS, G_STDIO, G_DEBUG, G_COLLECT,
+    G_VIYA, G_HTTP, G_TOOLS, G_GOVERN, G_VIEWS, G_DEFAULTS, G_COMPUTE, G_LIMITS, G_STDIO, G_DEBUG, G_COLLECT,
 )
 
 SETTINGS: tuple[Setting, ...] = (
@@ -153,6 +154,42 @@ SETTINGS: tuple[Setting, ...] = (
             "Rename tools for hosts that refuse some names, as old=new prefix pairs. "
             "Copilot Studio needs catalog_=infocat_.",
             helm="server.toolRename", advanced=True),
+    # --- Privacy gate -----------------------------------------------------------------
+    Setting("MCP_GOVERNANCE_PRIVACY", G_GOVERN, "text", "",
+            "Privacy tags that gate data: any of private, sensitive and candidate, comma-separated. Before a "
+            "tool reads a table, the server checks its columns' tags in SAS Data Governance. Empty turns the "
+            "gate off, and the catalog is never contacted."),
+    Setting("MCP_GOVERNANCE_MODE", G_GOVERN, "choice", "enforce",
+            "Enforce the decisions, or only log them (audit) while every call runs.",
+            choices=("enforce", "audit")),
+    Setting("MCP_GOVERNANCE_ON_FLAGGED", G_GOVERN, "choice", "block",
+            "What a tagged column does to a call: refuse it, allow it when a steward approved the table "
+            "(approved), or run it with a note.",
+            choices=("block", "approved", "note")),
+    Setting("MCP_GOVERNANCE_APPROVAL_VALID", G_GOVERN, "choice", "structure",
+            "When an approval stops counting: when a tagged column is added or changed after it (structure), "
+            "after any new analysis (analysis), or never (always).",
+            choices=("structure", "analysis", "always"), advanced=True),
+    Setting("MCP_GOVERNANCE_APPROVED_STATUS", G_GOVERN, "text", "approved",
+            "The review status that counts as approved.", advanced=True),
+    Setting("MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS", G_GOVERN, "int", "0",
+            "Days an approval counts before a steward must approve again. 0 means no limit.", advanced=True),
+    Setting("MCP_GOVERNANCE_ON_UNANALYZED", G_GOVERN, "choice", "block",
+            "What a table the catalog hasn't analysed does to a call: refuse it, refuse it and start the "
+            "catalog's analysis (analyze), or run it with a note.",
+            choices=("block", "analyze", "note")),
+    Setting("MCP_GOVERNANCE_ANALYZE_LIMIT", G_GOVERN, "int", "20",
+            "Analyses the gate may start per hour, at most one per table.", advanced=True),
+    Setting("MCP_GOVERNANCE_ON_UNKNOWN", G_GOVERN, "choice", "block",
+            "What data the gate can't identify does to a call: SAS code, job logs, files and exported reports "
+            "for now. Refuse it, or run it with a note.",
+            choices=("block", "note")),
+    Setting("MCP_GOVERNANCE_ON_ERROR", G_GOVERN, "choice", "block",
+            "What happens while the catalog can't be reached: refuse, or allow with a note.",
+            choices=("block", "allow"), advanced=True),
+    Setting("MCP_GOVERNANCE_CACHE_SECONDS", G_GOVERN, "int", "60",
+            "Seconds a user's catalog lookup of a table is reused. 0 asks the catalog on every call.",
+            advanced=True),
     # --- Interactive views --------------------------------------------------------
     Setting("MCP_APPS", G_VIEWS, "bool", "true",
             "Add interactive views (data grids, SAS logs, forms) for clients that show them.",

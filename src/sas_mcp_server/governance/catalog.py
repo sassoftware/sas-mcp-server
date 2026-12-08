@@ -1,0 +1,269 @@
+# Copyright © 2026, SAS Institute Inc., Cary, NC, USA.  All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Look up the data sets a call reads in SAS Data Governance.
+
+For each table the gate needs every column's privacy tag and analysis time,
+the table's analysis time, and the steward's review status. The catalog keeps
+these on separate instances, so one uncached lookup is three round trips:
+
+1. find the table instance by its source URI (CAS:
+   ``/dataTables/dataSources/cas~fs~<server>~fs~<caslib>/tables/<table>``;
+   SAS library: ``.../Compute~fs~<context id>~fs~<LIBREF>/tables/<table>``);
+2. read the table's detail representation, which lists its column instances
+   (``dataSetDataFields``) and review annotation (``dataSetDataSetAnnotations``);
+3. read all the columns in one ``in(id, ...)`` request and, at the same time,
+   the review annotation. The table's own ``reviewStatus`` attribute stays
+   ``none`` even on an approved table: the status lives on the annotation.
+
+Names are matched in their given, upper and lower case, because CAS and SAS
+names are case-insensitive but the catalog's filters are not. A SAS library
+table is matched in any compute context, preferring the call's own.
+
+Results are cached per user and table for ``MCP_GOVERNANCE_CACHE_SECONDS``.
+A failed lookup is never cached.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime
+from typing import Any
+
+import httpx
+
+from ..viya_client import filter_literal, logger, make_client
+from .flows import TableRef
+from .policy import Approval, ColumnFact, TableFacts
+
+_DETAIL = "application/vnd.sas.metadata.instance.entity.detail+json"
+_ADHOC = "application/vnd.sas.metadata.bot.adhoc+json"
+_COLUMNS_PER_REQUEST = 40
+_LOOKUP_TIMEOUT = 30.0
+_CACHE_SIZE = 2048
+
+
+def parse_time(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _variants(name: str) -> list[str]:
+    return list(dict.fromkeys((name, name.upper(), name.lower())))
+
+
+def cas_resource_uri(server: str, caslib: str, table: str) -> str:
+    return f"/dataTables/dataSources/cas~fs~{server}~fs~{caslib}/tables/{table}"
+
+
+def _label_from_uri(uri: str, fallback: str) -> str:
+    # .../dataSources/<kind>~fs~<server or context>~fs~<library>/tables/<table>
+    try:
+        source, table = uri.split("/dataSources/", 1)[1].split("/tables/", 1)
+        return f"{source.split('~fs~')[-1]}.{table}"
+    except (IndexError, ValueError):
+        return fallback
+
+
+class CatalogError(Exception):
+    """The catalog could not answer."""
+
+
+class CatalogResolver:
+    """Turns :class:`TableRef` s into :class:`TableFacts`, with a per-user cache."""
+
+    def __init__(self, endpoint: str, cache_seconds: int = 60) -> None:
+        self._endpoint = endpoint.rstrip("/")
+        self._ttl = cache_seconds
+        self._cache: dict[tuple[str, tuple[str, ...]], tuple[float, list[TableFacts]]] = {}
+        self._contexts: dict[str, str] = {}
+
+    def link(self, instance_id: str) -> str:
+        return f"{self._endpoint}/SASInformationCatalog/details/~fs~catalog~fs~instances~fs~{instance_id}"
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+    # --- public ------------------------------------------------------------------
+
+    async def facts(self, refs: list[TableRef], token: str, user_key: str,
+                    user_id: str | None = None) -> list[TableFacts]:
+        """Facts for every ref, in order; one ref may match several tables."""
+        out: list[list[TableFacts]] = [[] for _ in refs]
+        todo: list[int] = []
+        now = time.monotonic()
+        for i, ref in enumerate(refs):
+            hit = self._cache.get((user_key, ref.key))
+            if hit is not None and now - hit[0] < self._ttl:
+                out[i] = hit[1]
+            else:
+                todo.append(i)
+        if todo:
+            async with make_client(token) as client:
+                results = await asyncio.gather(
+                    *(self._one(client, refs[i], user_id) for i in todo), return_exceptions=True
+                )
+            for i, result in zip(todo, results, strict=True):
+                if isinstance(result, BaseException):
+                    reason = str(result) or type(result).__name__
+                    logger.warning("governance: catalog lookup for %s failed: %s", refs[i].label, reason)
+                    out[i] = [TableFacts(label=refs[i].label, error=reason)]
+                    continue
+                out[i] = result
+                if self._ttl > 0:
+                    self._remember((user_key, refs[i].key), result)
+        return [f for group in out for f in group]
+
+    async def start_analysis(self, token: str, facts: TableFacts) -> str:
+        """Start the catalog's analysis of a CAS table; return the job id."""
+        body = {
+            "provider": "TABLE-BOT",
+            "name": f"Privacy check for {facts.label}",
+            "description": "Started by the SAS Viya MCP Server's privacy gate.",
+            "resources": [{"uri": facts.resource_uri, "type": "CASMEMTable"}],
+            "jobParameters": {"identifyLanguage": "1", "analyzeSentiment": "1", "getNLPSemanticID": "1"},
+        }
+        async with make_client(token) as client:
+            resp = await client.post(
+                f"{self._endpoint}/catalog/bots/adhocAnalysisJobs",
+                json=body,
+                headers={"Accept": _ADHOC, "Content-Type": _ADHOC},
+                timeout=_LOOKUP_TIMEOUT,
+            )
+        if resp.status_code >= 400:
+            raise CatalogError(f"HTTP {resp.status_code} starting the analysis")
+        return str(resp.json().get("id", ""))
+
+    # --- one reference ---------------------------------------------------------------
+
+    def _remember(self, key: tuple[str, tuple[str, ...]], value: list[TableFacts]) -> None:
+        self._cache.pop(key, None)
+        while len(self._cache) >= _CACHE_SIZE:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[key] = (time.monotonic(), value)
+
+    async def _get(self, client: httpx.AsyncClient, path: str, *, params: dict[str, Any] | None = None,
+                   detail: bool = False) -> dict[str, Any]:
+        resp = await client.get(
+            f"{self._endpoint}{path}",
+            params=params,
+            headers={"Accept": _DETAIL if detail else "application/json"},
+            timeout=_LOOKUP_TIMEOUT,
+        )
+        if resp.status_code == 404 and detail:
+            return {}
+        if resp.status_code == 403:
+            raise CatalogError("your account may not read this entry in SAS Data Governance (HTTP 403)")
+        if resp.status_code >= 400:
+            raise CatalogError(f"HTTP {resp.status_code} from {path}")
+        return resp.json()
+
+    async def _instances(self, client: httpx.AsyncClient, flt: str, limit: int = 20) -> list[dict[str, Any]]:
+        data = await self._get(client, "/catalog/instances", params={"filter": flt, "limit": limit})
+        return list(data.get("items") or [])
+
+    async def _context_id(self, client: httpx.AsyncClient, name: str) -> str:
+        if name not in self._contexts:
+            data = await self._get(
+                client, "/compute/contexts", params={"filter": f"eq(name,'{filter_literal(name)}')", "limit": 5}
+            )
+            items = data.get("items") or []
+            self._contexts[name] = str(items[0].get("id", "")) if items else ""
+        return self._contexts[name]
+
+    async def _one(self, client: httpx.AsyncClient, ref: TableRef, user_id: str | None) -> list[TableFacts]:
+        if ref.kind == "catalog":
+            if ref.instance_id:
+                ids = [ref.instance_id]
+            else:
+                found = await self._instances(client, f"eq(resourceId,'{filter_literal(ref.resource_uri)}')")
+                ids = [str(i["id"]) for i in found]
+            if not ids:
+                return [TableFacts(label=ref.label, found=False, resource_uri=ref.resource_uri)]
+            return list(await asyncio.gather(*(self._table(client, i, ref.label) for i in ids)))
+
+        if ref.kind == "cas":
+            library = ref.library
+            if library.lower() == "casuser":
+                if not user_id:
+                    return [TableFacts(label=ref.label, unknown="CASUSER belongs to a user the gate couldn't identify")]
+                library = f"CASUSER({user_id})"
+            uris = [cas_resource_uri(ref.server, lib, tab)
+                    for lib in _variants(library) for tab in _variants(ref.table)]
+            flt = "and(eq(type,'casTable'),in(resourceId," + ",".join(f"'{filter_literal(u)}'" for u in uris) + "))"
+            hits = await self._instances(client, flt)
+            if not hits:
+                return [TableFacts(label=ref.label, found=False,
+                                   resource_uri=cas_resource_uri(ref.server, library, ref.table))]
+            return list(await asyncio.gather(*(self._table(client, str(h["id"]), ref.label) for h in hits)))
+
+        # A SAS library table, in whichever compute context the catalog saw it.
+        tails = [f"~fs~{ref.library.upper()}/tables/{tab}" for tab in _variants(ref.table)]
+        ends = ",".join(f"endsWith(resourceId,'{filter_literal(t)}')" for t in tails)
+        flt = f"and(eq(type,'sasTable'),or({ends}))" if len(tails) > 1 else f"and(eq(type,'sasTable'),{ends})"
+        hits = await self._instances(client, flt, limit=50)
+        if not hits:
+            return [TableFacts(label=ref.label, found=False)]
+        tables = list(await asyncio.gather(*(self._table(client, str(h["id"]), ref.label) for h in hits)))
+        if ref.context:
+            ctx_id = await self._context_id(client, ref.context)
+            own = [t for t in tables if ctx_id and f"Compute~fs~{ctx_id}~fs~" in t.resource_uri]
+            if own:
+                return own
+        return tables
+
+    async def _table(self, client: httpx.AsyncClient, instance_id: str, fallback: str) -> TableFacts:
+        table = await self._get(client, f"/catalog/instances/{instance_id}", detail=True)
+        if not table:
+            return TableFacts(label=fallback, found=False)
+        uri = str(table.get("resourceId") or "")
+        label = _label_from_uri(uri, fallback)
+        rels = table.get("relationships") or []
+        column_ids = [str(r["endpointId"]) for r in rels if r.get("definition") == "dataSetDataFields"]
+        note_ids = [str(r["endpointId"]) for r in rels if r.get("definition") == "dataSetDataSetAnnotations"]
+        chunks = [column_ids[k:k + _COLUMNS_PER_REQUEST] for k in range(0, len(column_ids), _COLUMNS_PER_REQUEST)]
+        column_pages, notes = await asyncio.gather(
+            asyncio.gather(*(
+                self._instances(client, "in(id," + ",".join(f"'{i}'" for i in chunk) + ")", limit=len(chunk))
+                for chunk in chunks
+            )),
+            asyncio.gather(*(self._get(client, f"/catalog/instances/{n}") for n in note_ids)),
+        )
+        columns = []
+        for page in column_pages:
+            for col in page:
+                attrs = col.get("attributes") or {}
+                privacy = attrs.get("informationPrivacy")
+                columns.append(ColumnFact(
+                    name=str(col.get("name", "")),
+                    privacy=str(privacy).lower() if privacy else None,
+                    analysed=bool(attrs.get("analysisTimeStamp")),
+                    created=parse_time(col.get("creationTimeStamp")),
+                    modified=parse_time(col.get("modifiedTimeStamp")),
+                ))
+        if len(columns) < len(column_ids):
+            raise CatalogError(f"read {len(columns)} of {len(column_ids)} columns of {label}")
+        approval = None
+        for note in notes:
+            attrs = note.get("attributes") or {}
+            status = str(attrs.get("reviewStatus") or "").lower()
+            if status and status != "none":
+                candidate = Approval(status=status, reviewed=parse_time(attrs.get("reviewTimestamp")),
+                                     reviewer=str(attrs.get("reviewer") or ""))
+                if approval is None or (candidate.reviewed and (approval.reviewed is None
+                                                                or candidate.reviewed > approval.reviewed)):
+                    approval = candidate
+        return TableFacts(
+            label=label,
+            instance_id=instance_id,
+            link=self.link(instance_id),
+            analysed=parse_time((table.get("attributes") or {}).get("analysisTimeStamp")),
+            columns=tuple(sorted(columns, key=lambda c: c.name.lower())),
+            approval=approval,
+            resource_uri=uri,
+        )
