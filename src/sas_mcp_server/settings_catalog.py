@@ -188,8 +188,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MCP_GOVERNANCE_ON_ERROR", G_GOVERN, "choice", "block",
             "What happens while the catalog can't be reached: refuse, or allow with a note.",
             choices=("block", "allow"), advanced=True),
-    Setting("MCP_GOVERNANCE_CACHE_SECONDS", G_GOVERN, "int", "60",
-            "Seconds a user's catalog lookup of a table is reused. 0 asks the catalog on every call.",
+    Setting("MCP_GOVERNANCE_CACHE_SECONDS", G_GOVERN, "int", "300",
+            "Seconds a user's catalog lookup of a table is reused, and so how long a new tag or approval "
+            "takes to reach the gate. 0 asks the catalog on every call.",
             advanced=True),
     # --- Interactive views --------------------------------------------------------
     Setting("MCP_APPS", G_VIEWS, "bool", "true",

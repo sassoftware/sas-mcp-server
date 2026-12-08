@@ -300,7 +300,7 @@ MCP_GOVERNANCE_ON_ERROR = _choice(
     "MCP_GOVERNANCE_ON_ERROR", os.getenv("MCP_GOVERNANCE_ON_ERROR"), ("block", "allow"), "block"
 )
 MCP_GOVERNANCE_CACHE_SECONDS = _whole_number(
-    "MCP_GOVERNANCE_CACHE_SECONDS", os.getenv("MCP_GOVERNANCE_CACHE_SECONDS"), 60
+    "MCP_GOVERNANCE_CACHE_SECONDS", os.getenv("MCP_GOVERNANCE_CACHE_SECONDS"), 300
 )
 
 # Timeout in seconds for every SAS Viya REST call the tools make (connect, read,

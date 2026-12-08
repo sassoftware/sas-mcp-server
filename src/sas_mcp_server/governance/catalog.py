@@ -9,9 +9,13 @@ these on separate instances, so one uncached lookup is three round trips:
 
 1. find the table instance by its source URI (CAS:
    ``/dataTables/dataSources/cas~fs~<server>~fs~<caslib>/tables/<table>``;
-   SAS library: ``.../Compute~fs~<context id>~fs~<LIBREF>/tables/<table>``);
-2. read the table's detail representation, which lists its column instances
-   (``dataSetDataFields``) and review annotation (``dataSetDataSetAnnotations``);
+   SAS library: ``.../Compute~fs~<context id>~fs~<LIBREF>/tables/<table>``),
+   asking for the items in their detail form, which lists the table's column
+   instances (``dataSetDataFields``) and review annotation
+   (``dataSetDataSetAnnotations``). As search items this is several times
+   faster than reading each table on its own;
+2. for a SAS library table seen in several compute contexts, keep only the
+   call's own context when the catalog has it;
 3. read all the columns in one ``in(id, ...)`` request and, at the same time,
    the review status. SAS Data Governance keeps it in one of two places. A
    status set today is the table's own ``reviewStatus`` attribute; it carries
@@ -88,10 +92,14 @@ class CatalogError(Exception):
     """The catalog could not answer."""
 
 
+async def _nothing() -> str:
+    return ""
+
+
 class CatalogResolver:
     """Turns :class:`TableRef` s into :class:`TableFacts`, with a per-user cache."""
 
-    def __init__(self, endpoint: str, cache_seconds: int = 60) -> None:
+    def __init__(self, endpoint: str, cache_seconds: int = 300) -> None:
         self._endpoint = endpoint.rstrip("/")
         self._ttl = cache_seconds
         self._cache: dict[tuple[str, tuple[str, ...]], tuple[float, list[TableFacts]]] = {}
@@ -162,8 +170,8 @@ class CatalogResolver:
         self._cache[key] = (time.monotonic(), value)
 
     async def _get(self, client: httpx.AsyncClient, path: str, *, params: dict[str, Any] | None = None,
-                   detail: bool = False, item: str = "") -> dict[str, Any]:
-        headers = {"Accept": _DETAIL if detail else "application/json"}
+                   item: str = "") -> dict[str, Any]:
+        headers = {"Accept": "application/json"}
         if item:
             headers["Accept-Item"] = item
         resp = await client.get(
@@ -172,8 +180,6 @@ class CatalogResolver:
             headers=headers,
             timeout=_LOOKUP_TIMEOUT,
         )
-        if resp.status_code == 404 and detail:
-            return {}
         if resp.status_code == 403:
             raise CatalogError("your account may not read this entry in SAS Data Governance (HTTP 403)")
         if resp.status_code >= 400:
@@ -235,13 +241,13 @@ class CatalogResolver:
     async def _one(self, client: httpx.AsyncClient, ref: TableRef, user_id: str | None) -> list[TableFacts]:
         if ref.kind == "catalog":
             if ref.instance_id:
-                ids = [ref.instance_id]
+                flt = f"in(id,'{filter_literal(ref.instance_id)}')"
             else:
-                found = await self._instances(client, f"eq(resourceId,'{filter_literal(ref.resource_uri)}')")
-                ids = [str(i["id"]) for i in found]
-            if not ids:
+                flt = f"eq(resourceId,'{filter_literal(ref.resource_uri)}')"
+            hits = await self._records(client, flt)
+            if not hits:
                 return [TableFacts(label=ref.label, found=False, resource_uri=ref.resource_uri)]
-            return list(await asyncio.gather(*(self._table(client, i, ref.label) for i in ids)))
+            return list(await asyncio.gather(*(self._table(client, h, ref.label) for h in hits)))
 
         if ref.kind == "cas":
             library = ref.library
@@ -252,26 +258,26 @@ class CatalogResolver:
             uris = [cas_resource_uri(ref.server, lib, tab)
                     for lib in _variants(library) for tab in _variants(ref.table)]
             flt = "and(eq(type,'casTable'),in(resourceId," + ",".join(f"'{filter_literal(u)}'" for u in uris) + "))"
-            hits = await self._instances(client, flt)
+            hits = await self._records(client, flt)
             if not hits:
                 return [TableFacts(label=ref.label, found=False,
                                    resource_uri=cas_resource_uri(ref.server, library, ref.table))]
-            return list(await asyncio.gather(*(self._table(client, str(h["id"]), ref.label) for h in hits)))
+            return list(await asyncio.gather(*(self._table(client, h, ref.label) for h in hits)))
 
         # A SAS library table, in whichever compute context the catalog saw it.
+        # The call's own context is looked up alongside (once per process), so
+        # only its entry is read further when the catalog has one.
         tails = [f"~fs~{ref.library.upper()}/tables/{tab}" for tab in _variants(ref.table)]
         ends = ",".join(f"endsWith(resourceId,'{filter_literal(t)}')" for t in tails)
         flt = f"and(eq(type,'sasTable'),or({ends}))" if len(tails) > 1 else f"and(eq(type,'sasTable'),{ends})"
-        hits = await self._instances(client, flt, limit=50)
+        hits, ctx_id = await asyncio.gather(
+            self._records(client, flt, limit=50),
+            self._context_id(client, ref.context) if ref.context else _nothing(),
+        )
         if not hits:
             return [TableFacts(label=ref.label, found=False)]
-        tables = list(await asyncio.gather(*(self._table(client, str(h["id"]), ref.label) for h in hits)))
-        if ref.context:
-            ctx_id = await self._context_id(client, ref.context)
-            own = [t for t in tables if ctx_id and f"Compute~fs~{ctx_id}~fs~" in t.resource_uri]
-            if own:
-                return own
-        return tables
+        own = [h for h in hits if ctx_id and f"Compute~fs~{ctx_id}~fs~" in str(h.get("resourceId") or "")]
+        return list(await asyncio.gather(*(self._table(client, h, ref.label) for h in own or hits)))
 
     async def _status_change(self, client: httpx.AsyncClient, instance_id: str, status: str) -> Approval | None:
         """The table's own review status, and when and by whom it was set.
@@ -290,10 +296,25 @@ class CatalogResolver:
             reviewed, reviewer = parse_time(item.get("modifiedTimeStamp")), str(item.get("modifiedBy") or "")
         return Approval(status=status, reviewed=reviewed, reviewer=reviewer)
 
-    async def _table(self, client: httpx.AsyncClient, instance_id: str, fallback: str) -> TableFacts:
-        table = await self._get(client, f"/catalog/instances/{instance_id}", detail=True)
-        if not table:
-            return TableFacts(label=fallback, found=False)
+    async def _records(self, client: httpx.AsyncClient, flt: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Matching instances in their detail form: resourceId and relationships.
+
+        Asked for as the items of a search, the detail form costs 0.4-0.9 s on
+        our test system; read one instance at a time it cost 0.9-3.9 s, most
+        for SAS library tables with hundreds of relationships.
+        """
+        data = await self._get(client, "/catalog/instances", params={"filter": flt, "limit": limit}, item=_DETAIL)
+        items = list(data.get("items") or [])
+        count = data.get("count")
+        # An entry the caller may not read is counted but left out of the
+        # items (read on its own, it answers 403): never mistake it for none.
+        if isinstance(count, int) and len(items) < min(count, limit):
+            raise CatalogError("your account may not read this entry in SAS Data Governance "
+                               f"({count - len(items)} of {count} matches hidden)")
+        return items
+
+    async def _table(self, client: httpx.AsyncClient, table: dict[str, Any], fallback: str) -> TableFacts:
+        instance_id = str(table.get("id") or "")
         uri = str(table.get("resourceId") or "")
         label = _label_from_uri(uri, fallback)
         rels = table.get("relationships") or []

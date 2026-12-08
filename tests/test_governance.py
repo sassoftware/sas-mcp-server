@@ -338,27 +338,37 @@ class FakeCatalog:
             if flt.startswith("in(id,"):
                 terms = [{"id": i, "attributes": {"informationPrivacy": p}} for i, p in self.terms.items()
                          if f"'{i}'" in flt]
-                return self._resp({"items": terms + [c for t in self.tables.values() for c in t["columns"]
-                                                     if f"'{c['id']}'" in flt]})
+                columns = [c for t in self.tables.values() for c in t["columns"] if f"'{c['id']}'" in flt]
+                tables = [iid for iid in self.tables if f"'{iid}'" in flt]
+                if tables:
+                    return self._search(tables, headers)
+                return self._resp({"items": terms + columns})
             tails = re.findall(r"endsWith\(resourceId,'([^']*)'\)", flt)
-            hits = [{"id": iid} for iid, t in self.tables.items()
-                    if f"'{t['uri']}'" in flt or any(t["uri"].endswith(tail) for tail in tails)]
-            return self._resp({"items": hits})
+            return self._search([iid for iid, t in self.tables.items()
+                                 if f"'{t['uri']}'" in flt or any(t["uri"].endswith(tail) for tail in tails)], headers)
         if path == "/compute/contexts":
             return self._resp({"items": [{"id": "ctx-1"}]})
         if path.endswith("/history"):
             return self._resp({"items": self.tables[path.split("/")[-2]].get("history", [])})
         iid = path.rsplit("/", 1)[-1]
-        if iid in self.tables:
+        if iid.endswith("-note"):
+            return self._resp({"attributes": self.tables[iid[:-5]]["review"]})
+        return self._resp({}, 404)
+
+    def _search(self, ids: list[str], headers: dict | None) -> MagicMock:
+        """Matching tables as search items in their detail form; a forbidden one is only counted."""
+        assert (headers or {}).get("Accept-Item", "").endswith("entity.detail+json")
+        items = []
+        for iid in ids:
             t = self.tables[iid]
+            if t.get("forbidden"):
+                continue
             rels = [{"definition": "dataSetDataFields", "endpointId": c["id"]} for c in t["columns"]]
             if t.get("review"):
                 rels.append({"definition": "dataSetDataSetAnnotations", "endpointId": f"{iid}-note"})
             attrs = {"analysisTimeStamp": t["analysed"], "reviewStatus": t.get("status", "none")}
-            return self._resp({"id": iid, "resourceId": t["uri"], "attributes": attrs, "relationships": rels})
-        if iid.endswith("-note"):
-            return self._resp({"attributes": self.tables[iid[:-5]]["review"]})
-        return self._resp({}, 404)
+            items.append({"id": iid, "resourceId": t["uri"], "attributes": attrs, "relationships": rels})
+        return self._resp({"count": len(ids), "items": items})
 
     async def post(self, url, json=None, headers=None, timeout=None):
         self.posted.append(json or {})
@@ -466,6 +476,25 @@ async def test_resolver_trusts_a_type_set_by_hand_over_the_analysis(catalog):
     catalog.links, catalog.requests[:] = [], []
     await CatalogResolver(EP).facts([TableRef("catalog", instance_id="t-emp")], "tok", "alice")
     assert not any("term-" in r for r in catalog.requests)
+
+
+async def test_resolver_treats_a_match_hidden_from_the_caller_as_a_catalog_error(catalog):
+    # Read on its own, such an entry answers 403; in a search it is counted but left out.
+    catalog.tables["t-emp"] = {**HR_EMP, "forbidden": True}
+    [found] = await CatalogResolver(EP).facts([TableRef("cas", "HR", "EMP", server="cas-shared-default")],
+                                              "tok", "alice")
+    assert found.error and "may not read" in found.error
+    assert decide_table(GateSettings(tags=ALL), found).outcome == BLOCK
+
+
+async def test_resolver_reads_only_the_calls_own_context_when_the_catalog_has_it(catalog):
+    other = "/dataTables/dataSources/Compute~fs~ctx-9~fs~SASHELP/tables/CARS"
+    own = other.replace("ctx-9", "ctx-1")
+    catalog.tables = {"t-other": {**HR_EMP, "uri": other}, "t-own": {**HR_EMP, "uri": own}}
+    found = await CatalogResolver(EP).facts([TableRef("compute", "SASHELP", "CARS", context="Mine")], "tok", "alice")
+    assert [f.instance_id for f in found] == ["t-own"]
+    # Only the own entry's columns are read.
+    assert sum(r.startswith("/catalog/instances?in(id,") for r in catalog.requests) == 1
 
 
 async def test_resolver_reports_a_table_the_catalog_does_not_know(catalog):

@@ -44,7 +44,7 @@ class GateSettings:
     analyze_limit: int = 20
     on_unknown: str = "block"
     on_error: str = "block"
-    cache_seconds: int = 60
+    cache_seconds: int = 300
 
     @property
     def enabled(self) -> bool:
