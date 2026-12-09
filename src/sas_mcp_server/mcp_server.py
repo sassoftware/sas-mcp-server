@@ -34,6 +34,7 @@ from .config import (
 )
 from .config_builder import ConfigBuilderMiddleware
 from .exceptions import AuthenticationError
+from .governance import install_governance
 from .helpers.telemetry_helpers import server_version
 from .http_debug import install_http_debug
 from .landing import LandingPageMiddleware, ServerFacts, collect_facts
@@ -138,7 +139,11 @@ async def _http_get_token(ctx: Context) -> str:
 # Register all tools and prompts. Each tool call logs the Viya user it runs
 # as (see user_log).
 _get_token = make_token_getter(POSIT_CONNECT_INTEGRATION_GUID) if POSIT_CONNECT_OAUTH else _http_get_token
-register_tools(mcp, install_user_log(mcp, _get_token))
+_tool_token = install_user_log(mcp, _get_token)
+register_tools(mcp, _tool_token)
+# Opt-in catalog privacy gate (no-op unless MCP_GOVERNANCE_PRIVACY is set).
+# Added last, so it runs after authentication and sees the real tool names.
+install_governance(mcp, _tool_token)
 if _tool_rename is not None:
     # Now that the names exist: stop here if the rename cannot work.
     _tool_rename.bind(TOOL_TIERS)

@@ -213,6 +213,66 @@ that are not registered cannot OOM anything.
 
 ---
 
+## The catalog privacy gate
+
+**Measured 2026-12-08** on the test cluster's SAS Data Governance, v1.26.0.
+Off (`MCP_GOVERNANCE_PRIVACY` empty, the default) the gate costs nothing: no
+middleware is installed and the catalog is never contacted. On, what a tool
+call pays depends on its class (the classes are in
+[`governance/flows.py`](../src/sas_mcp_server/governance/flows.py)). The
+shares are from a replay of 4,316 logged tool calls:
+
+| Calls | Share | Added per call |
+|---|---|---|
+| Metadata only (listings, columns, glossary, decisioning) | 49% | no catalog request; under 0.1 ms in the pod |
+| SAS code and earlier output (`execute_sas_code`, job logs, files) | 31% | no catalog request; refused or noted by `MCP_GOVERNANCE_ON_UNKNOWN` |
+| User input (uploads) | 12% | none |
+| Reads a named table (rows, scoring, reports, `query_data`) | 6% | one catalog lookup per table, all tables in parallel |
+
+**One table lookup, uncached** (8 tables × 5 runs: CAS and SAS library tables,
+0 to 29 columns, approved and not):
+
+| | Time |
+|---|---|
+| median | 1.22 s |
+| 90th percentile | 1.66 s |
+| worst | 2.39 s |
+| table the catalog doesn't know | 0.45 s |
+| from the cache | under 0.05 ms |
+
+A lookup makes 4 to 6 catalog requests: one search that returns the table with
+its column and review links, then the columns (one request per 40), the types a
+steward set by hand, and, for a table with a review status, its history, all in
+parallel. Measured against the tools' own durations (median 2.2 s for calls
+that return rows, 5.1 s for calls that derive data), an uncached lookup adds
+about half to the first and a quarter to the second.
+
+**The cache does most of the work.** Lookups are cached per user and table for
+`MCP_GOVERNANCE_CACHE_SECONDS`. Replaying the log's table reads: 39% of lookups
+are cache hits at 60 s, **53% at 300 s (the default)**, 61% at 900 s. The price
+of a longer time is that a new tag or approval reaches the gate that much later.
+The cache holds at most 2,048 entries, so its memory is bounded and small next
+to the pod's.
+
+**Load on SAS Viya** grows with distinct tables read per user, not with calls:
+at most one uncached lookup (4 to 6 catalog requests) per user, table and cache
+period. With `MCP_GOVERNANCE_ON_UNANALYZED=analyze`, the gate also starts the
+catalog's analysis, at most once per table per 15 minutes and
+`MCP_GOVERNANCE_ANALYZE_LIMIT` (default 20) per hour per pod; that analysis
+runs on Viya and is the gate's only heavy work.
+
+**With more than one replica**, each pod keeps its own cache, so the hit rate
+falls as users spread across pods. The session affinity recommended below
+keeps it.
+
+Two choices made the numbers above. Asking for the table's detail form as the
+items of a search took 0.4 to 0.9 s, where reading the same table on its own
+took 0.9 to 3.9 s (SAS library tables carry hundreds of relationships). And a
+SAS library table the catalog has seen in several compute contexts (SASHELP.CARS
+had six entries) is read further only in the call's own context.
+
+---
+
 ## When one replica stops being enough
 
 On these numbers, not for a long time — the pod would serve hundreds of users

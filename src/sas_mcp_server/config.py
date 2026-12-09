@@ -232,6 +232,77 @@ MAX_EXPORT_INLINE_BYTES = int(os.getenv("MAX_EXPORT_INLINE_BYTES", str(25 * 1024
 # deploy/SCALING.md).
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(100 * 1024 * 1024)))
 
+# --- Catalog privacy gate (default: off) ------------------------------------
+# Checks the data a tool call would read against SAS Data Governance before the
+# call runs: the privacy tag of every column, whether the table has been
+# analysed, and whether a steward approved it. Off unless MCP_GOVERNANCE_PRIVACY
+# names at least one tag; then, and only then, the middleware is installed and
+# the catalog is ever contacted. The policy lives in
+# sas_mcp_server.governance; every value is checked here, at startup.
+
+
+def _choice(name: str, raw: str | None, choices: tuple[str, ...], default: str) -> str:
+    value = (raw or "").strip().lower() or default
+    if value not in choices:
+        raise ConfigError(f"{name} must be one of {', '.join(choices)}, got {value!r}.")
+    return value
+
+
+def _whole_number(name: str, given: str | None, default: int) -> int:
+    raw = (given or "").strip() or str(default)
+    try:
+        number = int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number, got {raw!r}.") from None
+    if number < 0:
+        raise ConfigError(f"{name} can't be negative, got {raw!r}.")
+    return number
+
+
+GOVERNANCE_TAGS = ("private", "sensitive", "candidate")
+_raw_privacy = [t.strip().lower() for t in os.getenv("MCP_GOVERNANCE_PRIVACY", "").split(",") if t.strip()]
+_bad_privacy = sorted(set(_raw_privacy) - set(GOVERNANCE_TAGS))
+if _bad_privacy:
+    raise ConfigError(
+        f"MCP_GOVERNANCE_PRIVACY takes any of {', '.join(GOVERNANCE_TAGS)}, got {', '.join(_bad_privacy)}."
+    )
+# The selected tags in a fixed order, comma-separated; empty means off.
+MCP_GOVERNANCE_PRIVACY = ",".join(t for t in GOVERNANCE_TAGS if t in _raw_privacy)
+_GOV_MODES = ("enforce", "audit")
+_GOV_FLAGGED = ("block", "approved", "note")
+_GOV_VALIDITY = ("structure", "analysis", "always")
+_GOV_UNANALYZED = ("block", "analyze", "note")
+MCP_GOVERNANCE_MODE = _choice("MCP_GOVERNANCE_MODE", os.getenv("MCP_GOVERNANCE_MODE"), _GOV_MODES, "enforce")
+MCP_GOVERNANCE_ON_FLAGGED = _choice(
+    "MCP_GOVERNANCE_ON_FLAGGED", os.getenv("MCP_GOVERNANCE_ON_FLAGGED"), _GOV_FLAGGED, "block"
+)
+# Review statuses that count as approved, comma-separated; every other status
+# (review, flagged, warning, none, or one a later release adds) does not.
+MCP_GOVERNANCE_APPROVED_STATUS = ",".join(dict.fromkeys(
+    s.strip().lower() for s in os.getenv("MCP_GOVERNANCE_APPROVED_STATUS", "").split(",") if s.strip()
+)) or "approved"
+MCP_GOVERNANCE_APPROVAL_VALID = _choice(
+    "MCP_GOVERNANCE_APPROVAL_VALID", os.getenv("MCP_GOVERNANCE_APPROVAL_VALID"), _GOV_VALIDITY, "structure"
+)
+MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS = _whole_number(
+    "MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS", os.getenv("MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS"), 0
+)
+MCP_GOVERNANCE_ON_UNANALYZED = _choice(
+    "MCP_GOVERNANCE_ON_UNANALYZED", os.getenv("MCP_GOVERNANCE_ON_UNANALYZED"), _GOV_UNANALYZED, "block"
+)
+MCP_GOVERNANCE_ANALYZE_LIMIT = _whole_number(
+    "MCP_GOVERNANCE_ANALYZE_LIMIT", os.getenv("MCP_GOVERNANCE_ANALYZE_LIMIT"), 20
+)
+MCP_GOVERNANCE_ON_UNKNOWN = _choice(
+    "MCP_GOVERNANCE_ON_UNKNOWN", os.getenv("MCP_GOVERNANCE_ON_UNKNOWN"), ("block", "note"), "block"
+)
+MCP_GOVERNANCE_ON_ERROR = _choice(
+    "MCP_GOVERNANCE_ON_ERROR", os.getenv("MCP_GOVERNANCE_ON_ERROR"), ("block", "allow"), "block"
+)
+MCP_GOVERNANCE_CACHE_SECONDS = _whole_number(
+    "MCP_GOVERNANCE_CACHE_SECONDS", os.getenv("MCP_GOVERNANCE_CACHE_SECONDS"), 300
+)
+
 # Timeout in seconds for every SAS Viya REST call the tools make (connect, read,
 # write and pool wait alike). The default is generous because some calls are
 # slow by nature: a compute session spinning up, a long job log, a large table
