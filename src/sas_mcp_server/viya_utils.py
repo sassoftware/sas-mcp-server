@@ -9,7 +9,10 @@ the public entry point used by the ``execute_sas_code`` MCP tool.
 
 To avoid paying the (slow) session spin-up cost on every call, compute sessions
 are pooled by :class:`_ComputeSessionCache`: one reusable session per
-authenticated user and compute context. Because compute sessions are stateful,
+authenticated user, compute context and workspace. A workspace is an optional
+label the caller passes to keep separate pieces of work (two studies, two
+agent chats) in separate sessions; without one, every call of a user shares
+the default session. Because compute sessions are stateful,
 SAS WORK tables, macro variables, and assigned librefs persist across calls
 until the session is reset (``reset_cached_session``) or reaped by Viya for
 inactivity. Generic REST helpers and the shared client/logger live in
@@ -95,6 +98,37 @@ def _token_user_key(token: str) -> str:
     return "token:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+# A workspace label: short, so the session name stays readable in Viya, and
+# limited to characters that are safe in a session name and a log line.
+_WORKSPACE_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}")
+DEFAULT_WORKSPACE = ""
+
+
+def normalize_workspace(workspace: str | None) -> str:
+    """Return the cache form of *workspace*: lower case, ``""`` for the default.
+
+    Letter case is ignored so that ``StudyA`` and ``studya`` name the same
+    session. Raises :class:`ValueError` for a label that is not 1-32 letters,
+    digits, ``_``, ``.`` or ``-``, starting with a letter or digit.
+    """
+    if workspace is None:
+        return DEFAULT_WORKSPACE
+    label = workspace.strip().lower()
+    if not label:
+        return DEFAULT_WORKSPACE
+    if not _WORKSPACE_RE.fullmatch(label):
+        raise ValueError(
+            f"Invalid workspace {workspace!r}: use 1-32 letters, digits, '_', '.' or '-', "
+            "starting with a letter or digit."
+        )
+    return label
+
+
+def _workspace_session_name(workspace: str) -> str:
+    """Name of the Viya compute session for *workspace* (as shown in session lists)."""
+    return _ComputeSessionCache.SESSION_NAME if not workspace else f"sas-mcp-ws-{workspace}"
+
+
 async def _session_is_alive(client: httpx.AsyncClient, session_id: str) -> bool:
     """Return ``True`` if *session_id* still exists server-side."""
     try:
@@ -105,10 +139,11 @@ async def _session_is_alive(client: httpx.AsyncClient, session_id: str) -> bool:
 
 
 class _ComputeSessionCache:
-    """Process-wide pool of reusable compute sessions, keyed by (user, context).
+    """Process-wide pool of reusable compute sessions, keyed by (user, context, workspace).
 
-    One session is kept per authenticated user and compute context so repeat
-    tool calls skip the costly session spin-up. A per-key lock serialises the
+    One session is kept per authenticated user, compute context and workspace
+    so repeat tool calls skip the costly session spin-up, while calls that name
+    different workspaces never share SAS state. A per-key lock serialises the
     create/reset of a given session without blocking unrelated keys.
     """
 
@@ -117,11 +152,11 @@ class _ComputeSessionCache:
     def __init__(self) -> None:
         # key -> (session_id, most recent token seen for that session). The
         # token is kept so :meth:`shutdown` can authenticate the delete calls.
-        self._sessions: dict[tuple[str, str], tuple[str, str]] = {}
-        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._sessions: dict[tuple[str, str, str], tuple[str, str]] = {}
+        self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
         self._guard = asyncio.Lock()
 
-    async def _lock_for(self, key: tuple[str, str]) -> asyncio.Lock:
+    async def _lock_for(self, key: tuple[str, str, str]) -> asyncio.Lock:
         async with self._guard:
             lock = self._locks.get(key)
             if lock is None:
@@ -130,15 +165,20 @@ class _ComputeSessionCache:
             return lock
 
     async def get_or_create(
-        self, client: httpx.AsyncClient, context_name: str, user_key: str, token: str
+        self,
+        client: httpx.AsyncClient,
+        context_name: str,
+        user_key: str,
+        token: str,
+        workspace: str = DEFAULT_WORKSPACE,
     ) -> str:
-        """Return a live session id for (user_key, context_name).
+        """Return a live session id for (user_key, context_name, workspace).
 
         Creates a session when none is cached or the cached one has been reaped
         server-side (detected via :func:`_session_is_alive`). *token* is stored
         alongside the session for shutdown cleanup.
         """
-        key = (user_key, context_name)
+        key = (user_key, context_name, workspace)
         lock = await self._lock_for(key)
         async with lock:
             cached = self._sessions.get(key)
@@ -152,19 +192,25 @@ class _ComputeSessionCache:
                 logger.info("Cached compute session %s is gone; recreating", sid)
                 self._sessions.pop(key, None)
             context_id = await get_context_id(client, context_name)
-            sid = await create_session(client, context_id, name=self.SESSION_NAME)
+            sid = await create_session(client, context_id, name=_workspace_session_name(workspace))
             self._sessions[key] = (sid, token)
-            logger.info("Created and cached compute session %s", sid)
+            logger.info("Created and cached compute session %s (workspace %r)", sid, workspace)
             return sid
 
     async def reset(
-        self, client: httpx.AsyncClient, context_name: str, user_key: str
+        self,
+        client: httpx.AsyncClient,
+        context_name: str,
+        user_key: str,
+        workspace: str = DEFAULT_WORKSPACE,
     ) -> str | None:
-        """Drop the cached session for (user_key, context_name) and delete it.
+        """Drop the cached session for (user_key, context_name, workspace) and delete it.
 
-        Returns the deleted session id, or ``None`` if nothing was cached.
+        Only that workspace's session is touched; the user's other workspaces
+        keep their sessions. Returns the deleted session id, or ``None`` if
+        nothing was cached.
         """
-        key = (user_key, context_name)
+        key = (user_key, context_name, workspace)
         lock = await self._lock_for(key)
         async with lock:
             cached = self._sessions.pop(key, None)
@@ -227,27 +273,44 @@ _SESSION_CACHE = _ComputeSessionCache()
 _FIXED_SESSION_JOB_LOCK = asyncio.Lock()
 
 
+def _check_fixed_session_workspace(workspace: str) -> None:
+    """Refuse a named workspace when every call must use the one fixed session.
+
+    Running it in the shared fixed session anyway would give the caller the
+    very state mixing the workspace was asked to prevent, without a word.
+    """
+    if COMPUTE_SESSION_ID and workspace:
+        raise ValueError(
+            "COMPUTE_SESSION_ID is configured, so every call runs in that one fixed session; "
+            f"a separate session for workspace {workspace!r} cannot be created."
+        )
+
+
 async def get_cached_session(
-    client: httpx.AsyncClient, context_name: str, token: str
+    client: httpx.AsyncClient, context_name: str, token: str, workspace: str | None = None
 ) -> str:
-    """Return the reusable compute session id for the token's user + context."""
+    """Return the reusable compute session id for the token's user + context + workspace."""
+    label = normalize_workspace(workspace)
+    _check_fixed_session_workspace(label)
     if COMPUTE_SESSION_ID:
         return COMPUTE_SESSION_ID
     return await _SESSION_CACHE.get_or_create(
-        client, context_name, _token_user_key(token), token
+        client, context_name, _token_user_key(token), token, label
     )
 
 
 async def reset_cached_session(
-    client: httpx.AsyncClient, context_name: str, token: str
+    client: httpx.AsyncClient, context_name: str, token: str, workspace: str | None = None
 ) -> str | None:
-    """Delete and forget the cached compute session for the token's user.
+    """Delete and forget the cached compute session for the token's user and workspace.
 
     Returns the deleted session id, or ``None`` if there was no cached session.
     """
+    label = normalize_workspace(workspace)
+    _check_fixed_session_workspace(label)
     if COMPUTE_SESSION_ID:
         return None
-    return await _SESSION_CACHE.reset(client, context_name, _token_user_key(token))
+    return await _SESSION_CACHE.reset(client, context_name, _token_user_key(token), label)
 
 
 def cached_session_ids(token: str | None = None) -> set[str]:
@@ -566,7 +629,11 @@ async def _publish_html(
 
 
 async def run_one_snippet(
-    snippet_data: str, snippet_id: str, token: str, html_results: bool = False
+    snippet_data: str,
+    snippet_id: str,
+    token: str,
+    html_results: bool = False,
+    workspace: str | None = None,
 ) -> dict[str, str]:
     """Execute one SAS snippet end to end and return its structured result.
 
@@ -574,10 +641,11 @@ async def run_one_snippet(
     With *html_results*, the code's ODS output is also written as HTML and saved
     to the Files service, adding ``html_results_url`` and
     ``html_results_file_id`` (or ``html_results_error``) when it printed
-    anything. The snippet runs in the caller's cached compute session, so SAS
-    state (WORK tables, macro variables, assigned librefs) persists across
-    calls until the session is reset via ``reset_cached_session`` or reaped by
-    Viya. The session is intentionally *not* torn down here so the next call
+    anything. The snippet runs in the caller's cached compute session for
+    *workspace* (the default session when ``None``), so SAS state (WORK
+    tables, macro variables, assigned librefs) persists across calls in the
+    same workspace until the session is reset via ``reset_cached_session`` or
+    reaped by Viya. The session is intentionally *not* torn down here so the next call
     can reuse it.
     """
     body_file = new_html_body_file() if html_results else None
@@ -586,7 +654,7 @@ async def run_one_snippet(
     logger.info("Running snippet (token length: %d)", len(token))
 
     async with make_client(token) as client:
-        sid = await get_cached_session(client, CONTEXT_NAME, token)
+        sid = await get_cached_session(client, CONTEXT_NAME, token, workspace)
         try:
             # A fixed externally managed session (e.g. "0001") can be shared
             # across callers; serialize job runs to avoid session-state races.
