@@ -19,6 +19,7 @@ from sas_mcp_server.viya_utils import (
     delete_session,
     get_cached_session,
     get_context_id,
+    normalize_workspace,
     reset_cached_session,
     run_one_snippet,
     shutdown_session_cache,
@@ -589,6 +590,88 @@ async def test_reset_cached_session_fixed_session_mode_is_noop(mock_env_vars):
     with patch("sas_mcp_server.viya_utils.COMPUTE_SESSION_ID", "0001"):
         assert await reset_cached_session(client, "Ctx", "tok-any") is None
     client.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_workspaces_get_separate_sessions(mock_env_vars):
+    """Two workspaces of one user never share a session; the label names it in Viya."""
+    clear_session_cache()
+    client = AsyncMock()
+    client.get.side_effect = _route_context
+    client.post.side_effect = [_resp({"id": "sess-A"}), _resp({"id": "sess-B"}), _resp({"id": "sess-D"})]
+
+    sid_a = await get_cached_session(client, "Ctx", "tok-ws", "studyA")
+    sid_b = await get_cached_session(client, "Ctx", "tok-ws", "studyB")
+    sid_default = await get_cached_session(client, "Ctx", "tok-ws")
+
+    assert (sid_a, sid_b, sid_default) == ("sess-A", "sess-B", "sess-D")
+    names = [c.kwargs["json"]["name"] for c in client.post.call_args_list]
+    assert names == ["sas-mcp-ws-studya", "sas-mcp-ws-studyb", "sas-mcp-shared"]
+
+
+@pytest.mark.asyncio
+async def test_workspace_label_ignores_case_and_spaces(mock_env_vars):
+    """``StudyA`` and `` studya `` are the same workspace, so the session is reused."""
+    clear_session_cache()
+    client = AsyncMock()
+    client.get.side_effect = _route_context
+    client.post.return_value = _resp({"id": "sess-A"})
+
+    assert await get_cached_session(client, "Ctx", "tok-case", "StudyA") == "sess-A"
+    assert await get_cached_session(client, "Ctx", "tok-case", " studya ") == "sess-A"
+    assert client.post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_workspace_is_the_default_session(mock_env_vars):
+    """An empty label means the default session, as omitting it does."""
+    clear_session_cache()
+    client = AsyncMock()
+    client.get.side_effect = _route_context
+    client.post.return_value = _resp({"id": "sess-D"})
+
+    assert await get_cached_session(client, "Ctx", "tok-empty") == "sess-D"
+    assert await get_cached_session(client, "Ctx", "tok-empty", "  ") == "sess-D"
+    assert client.post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_reset_one_workspace_keeps_the_others(mock_env_vars):
+    """Resetting a workspace deletes only its session."""
+    clear_session_cache()
+    client = AsyncMock()
+    client.get.side_effect = _route_context
+    client.post.side_effect = [_resp({"id": "sess-A"}), _resp({"id": "sess-B"}), _resp({"id": "sess-A2"})]
+    client.delete.return_value = _resp(status_code=204)
+
+    await get_cached_session(client, "Ctx", "tok-reset", "studyA")
+    await get_cached_session(client, "Ctx", "tok-reset", "studyB")
+
+    assert await reset_cached_session(client, "Ctx", "tok-reset", "studyA") == "sess-A"
+    client.delete.assert_awaited_once()
+    assert await reset_cached_session(client, "Ctx", "tok-reset") is None  # default untouched too
+    assert await get_cached_session(client, "Ctx", "tok-reset", "studyB") == "sess-B"
+    assert await get_cached_session(client, "Ctx", "tok-reset", "studyA") == "sess-A2"
+
+
+@pytest.mark.parametrize("label", ["-x", "a b", "study/A", "x" * 33, "été"])
+def test_invalid_workspace_is_refused(label):
+    """A label outside the allowed characters or length is refused with the rule."""
+    with pytest.raises(ValueError, match="Invalid workspace"):
+        normalize_workspace(label)
+
+
+@pytest.mark.asyncio
+async def test_workspace_refused_in_fixed_session_mode(mock_env_vars):
+    """With one fixed session, a named workspace cannot be honoured, so it is refused."""
+    client = AsyncMock()
+    with patch("sas_mcp_server.viya_utils.COMPUTE_SESSION_ID", "0001"):
+        with pytest.raises(ValueError, match="COMPUTE_SESSION_ID"):
+            await get_cached_session(client, "Ctx", "tok-fixed", "studyA")
+        with pytest.raises(ValueError, match="COMPUTE_SESSION_ID"):
+            await reset_cached_session(client, "Ctx", "tok-fixed", "studyA")
+        assert await get_cached_session(client, "Ctx", "tok-fixed") == "0001"
+    client.post.assert_not_called()
 
 
 def _delete_client():

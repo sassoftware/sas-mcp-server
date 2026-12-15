@@ -2591,7 +2591,7 @@ async def test_execute_sas_code_request(mcp_server_with_mock_client):
         async with Client(mcp) as client:
             result = await client.call_tool("execute_sas_code", {"sas_code": "data test; x=1; run;"})
 
-        mock_run.assert_called_once_with("data test; x=1; run;", "1", "test-token", html_results=True)
+        mock_run.assert_called_once_with("data test; x=1; run;", "1", "test-token", html_results=True, workspace=None)
         assert result.data == {
             "snippet_id": "1",
             "state": "completed",
@@ -2616,7 +2616,7 @@ async def test_execute_sas_code_fresh_session_resets_first(mcp_server_with_mock_
             )
         mock_reset.assert_awaited_once()
         assert mock_reset.await_args[0][0] == "CLIENT"
-        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=True)
+        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=True, workspace=None)
 
 
 async def test_execute_sas_code_html_results_can_be_turned_off(mcp_server_with_mock_client):
@@ -2629,7 +2629,7 @@ async def test_execute_sas_code_html_results_can_be_turned_off(mcp_server_with_m
             await client.call_tool("execute_sas_code", {"sas_code": "data _null_; run;", "html_results": False})
         assert tools["execute_sas_code"].input_schema["properties"]["html_results"]["default"] is True
         assert "html_results" not in tools["execute_sas_code"].input_schema.get("required", [])
-        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=False)
+        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=False, workspace=None)
 
 
 async def test_execute_sas_code_default_keeps_session(mcp_server_with_mock_client):
@@ -2641,6 +2641,29 @@ async def test_execute_sas_code_default_keeps_session(mcp_server_with_mock_clien
         async with Client(mcp) as client:
             await client.call_tool("execute_sas_code", {"sas_code": "data _null_; run;"})
         mock_reset.assert_not_awaited()
+
+
+async def test_execute_sas_code_passes_workspace(mcp_server_with_mock_client):
+    """workspace reaches both the reset of fresh_session and the run."""
+    mcp, _ = mcp_server_with_mock_client
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value="CLIENT")
+    cm.__aexit__ = AsyncMock(return_value=False)
+    with patch("sas_mcp_server.tools.compute.run_one_snippet") as mock_run, \
+         patch("sas_mcp_server.tools.compute.reset_cached_session", new_callable=AsyncMock) as mock_reset, \
+         patch("sas_mcp_server.tools.compute.make_client", return_value=cm):
+        mock_run.return_value = {"snippet_id": "1", "state": "completed", "log": "", "listing": ""}
+        async with Client(mcp) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+            await client.call_tool(
+                "execute_sas_code",
+                {"sas_code": "data _null_; run;", "fresh_session": True, "workspace": "studyA"},
+            )
+        assert "workspace" not in tools["execute_sas_code"].input_schema.get("required", [])
+        assert mock_reset.await_args[0][3] == "studyA"
+        mock_run.assert_called_once_with(
+            "data _null_; run;", "1", "test-token", html_results=True, workspace="studyA"
+        )
 
 
 # -----------------------------------------------------------------------
@@ -3958,6 +3981,27 @@ async def test_workbench_execute_sas_code_accepts_code_for_sas_code():
         async with Client(mcp) as client:
             await client.call_tool("execute_sas_code", {"code": "data alias; run;"})
     assert run.call_args[0][0] == "data alias; run;"
+
+
+async def test_workbench_execute_sas_code_passes_workspace():
+    """The Workbench tier's execute_sas_code runs in the named workspace's session."""
+    from fastmcp import FastMCP
+
+    from sas_mcp_server.tools import register_tools
+
+    mcp = FastMCP("workbench")
+
+    async def get_token(ctx):
+        return "t"
+
+    register_tools(mcp, get_token, tiers="8")
+    run = AsyncMock(return_value={"snippet_id": "1", "state": "completed", "log": "", "listing": ""})
+    with patch("sas_mcp_server.tools.workbench.run_one_snippet", run):
+        async with Client(mcp) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+            await client.call_tool("execute_sas_code", {"sas_code": "data _null_; run;", "workspace": "studyB"})
+    assert "workspace" not in tools["execute_sas_code"].input_schema.get("required", [])
+    run.assert_awaited_once_with("data _null_; run;", "1", "t", html_results=True, workspace="studyB")
 
 
 async def test_sas_code_and_code_together_are_refused(mcp_server_with_mock_client):

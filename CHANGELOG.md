@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **`workspace` on `execute_sas_code` (Tier 0 and the Workbench tier) and `reset_compute_session` keeps separate pieces of work in separate compute sessions.** The server keeps one compute session per user and compute context, so every chat of a user ran in the same session and shared its WORK tables, macro variables, librefs and options. With several agent chats at once, or one chat working on two studies, a `libname out` assigned for one piece of work redirected the output of the other, and nothing told the agent. Calls that pass the same `workspace` label now share a session of their own (named `sas-mcp-ws-<label>` in Viya), calls with another label or none never see its state, and `reset_compute_session` or `fresh_session` with a label resets only that session, so a reset in one chat no longer deletes the session another chat is using. Labels are 1–32 letters, digits, `_`, `.` or `-`, case ignored. The Workbench tier has no reset tool, so a workspace session there ends with Viya's idle timeout. Without a label nothing changes. With `COMPUTE_SESSION_ID` every call runs in the one fixed session, so a label is refused rather than ignored. Each workspace is a compute session of its own and counts towards the sessions that `deploy/SCALING.md` sizes for.
+
 ## [1.25.1] - 2026-12-04
 
 ### Fixed

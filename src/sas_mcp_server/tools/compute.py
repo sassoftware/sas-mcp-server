@@ -20,7 +20,13 @@ from ..viya_client import (
     raise_for_viya_status,
     return_items,
 )
-from ..viya_utils import forget_cached_session, list_compute_sessions, reset_cached_session, run_one_snippet
+from ..viya_utils import (
+    forget_cached_session,
+    list_compute_sessions,
+    normalize_workspace,
+    reset_cached_session,
+    run_one_snippet,
+)
 from ._common import SasCode, make_session_helpers
 
 
@@ -75,7 +81,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
 
     @mcp.tool()
     async def execute_sas_code(
-        sas_code: SasCode, ctx: Context, fresh_session: bool = False, html_results: bool = True
+        sas_code: SasCode,
+        ctx: Context,
+        fresh_session: bool = False,
+        html_results: bool = True,
+        workspace: str | None = None,
     ) -> dict[str, str]:
         """
         Executes the provided SAS code in the Viya environment and returns information about the completed Job.
@@ -89,13 +99,24 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         results twice). Pass ``fresh_session=True`` (or call
         ``reset_compute_session``) when the code must start from a clean slate.
 
+        Keep separate pieces of work apart with ``workspace``: calls that pass
+        the same label share one session, and calls with different labels (or
+        none) never see each other's WORK tables, macro variables, librefs or
+        options. The person may be working in other chats at the same time,
+        and without a label all of them share one session, so a libref one
+        chat assigns can redirect another chat's output. Pass a short label
+        for the piece of work (e.g. ``studyA``, ``studyB``) and use the same
+        label for every call that belongs to it. Still assign every libref a
+        call writes to in that same call.
+
         Limits of the session:
 
         - It runs one job at a time. A second call waits until the first ends,
           so a long job blocks every other call. Run long work with
           ``submit_batch_job``, which gets a session of its own, and keep this
           tool free for short steps. Do not pass ``fresh_session`` while
-          another call is still running: it deletes the session under it.
+          another call in the same workspace is still running: it deletes the
+          session under it.
         - Its memory is capped by the deployment's compute pod. A large PROC
           SQL join or hash object can exhaust it and end the session. For
           large joins, sort both tables and MERGE them in a DATA step, or do
@@ -118,6 +139,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 ``;*';*";*/;run;quit;`` so that an unterminated statement or
                 quote cannot swallow the close; neither appears in the log.
                 Pass False to submit the code exactly as given.
+            workspace: Optional label (1-32 letters, digits, ``_``, ``.`` or
+                ``-``; case is ignored) naming the session to run in. Omit it
+                to use the default session.
 
         Returns:
             A dictionary of string fields describing the executed job:
@@ -141,8 +165,8 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             # Fixed externally managed sessions can't be reset; run_one_snippet
             # creates a new cached session transparently after the reset.
             async with make_client(token) as client:
-                await reset_cached_session(client, CONTEXT_NAME, token)
-        return await run_one_snippet(sas_code, "1", token, html_results=html_results)
+                await reset_cached_session(client, CONTEXT_NAME, token, workspace)
+        return await run_one_snippet(sas_code, "1", token, html_results=html_results, workspace=workspace)
 
     @mcp.tool()
     async def list_compute_contexts(
@@ -273,7 +297,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         }
 
     @mcp.tool()
-    async def reset_compute_session(ctx: Context, compute_context_name: str | None = None) -> dict[str, str]:
+    async def reset_compute_session(
+        ctx: Context, compute_context_name: str | None = None, workspace: str | None = None
+    ) -> dict[str, str]:
         """Reset (delete) the cached compute session for a compute context.
 
         The server keeps one reusable SAS compute session per user and compute
@@ -281,12 +307,16 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         tables, macro variables, assigned librefs) therefore persists across
         ``execute_sas_code`` and ``list_compute_*`` calls. Call this to discard
         that state — the next compute tool call transparently creates a fresh
-        session.
+        session. Only the session of the given ``workspace`` is reset; the
+        person's other workspaces, which other chats may be using, are left
+        alone.
 
         Args:
             compute_context_name: Compute context whose session to reset.
                 Defaults to the server's configured execution context (the one
                 ``execute_sas_code`` uses).
+            workspace: The ``workspace`` label given to ``execute_sas_code``.
+                Omit it to reset the default session.
         """
         context_name = compute_context_name or CONTEXT_NAME
         if COMPUTE_SESSION_ID:
@@ -301,15 +331,18 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         logger.info("--- TOOL USED: reset_compute_session ---")
         token = await get_token(ctx)
         async with make_client(token) as client:
-            sid = await reset_cached_session(client, context_name, token)
+            sid = await reset_cached_session(client, context_name, token, workspace)
+        label = normalize_workspace(workspace)
         if sid is None:
             return {
                 "status": "no_active_session",
                 "compute_context": context_name,
-                "message": "No cached compute session to reset for this context.",
+                "workspace": label,
+                "message": "No cached compute session to reset for this context and workspace.",
             }
         return {
             "status": "reset",
             "compute_context": context_name,
+            "workspace": label,
             "deleted_session": sid,
         }
