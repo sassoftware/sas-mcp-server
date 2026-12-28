@@ -4,7 +4,7 @@
 """The catalog privacy gate (opt-in).
 
 Before a tool call runs, the gate finds the data sets it would read
-(:mod:`.flows`), looks each one up in SAS Data Governance (:mod:`.catalog`)
+(:mod:`.flow_registry`), looks each one up in SAS Data Governance (:mod:`.catalog`)
 and decides (:mod:`.policy`): allow, allow with a note, start an analysis, or
 refuse. ``MCP_GOVERNANCE_MODE=audit`` logs every decision and lets every call
 run.
@@ -26,7 +26,7 @@ from fastmcp import Context, FastMCP
 
 from ..viya_client import logger
 from .catalog import CatalogResolver
-from .flows import FLOWS, extract
+from .flow_registry import FLOWS, extract
 from .middleware import GovernanceMiddleware
 from .policy import GateSettings, advisory_warnings, decide
 

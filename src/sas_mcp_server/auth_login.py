@@ -73,6 +73,7 @@ from .credentials_store import (
     valid_name,
 )
 from .env import env_bool
+from .timestamps import parse_time
 
 load_dotenv()
 
@@ -304,13 +305,7 @@ def _remember_name(name: str | None, endpoint: str) -> None:
 def _status(block: object) -> str:
     if not isinstance(block, dict):
         return "no login"
-    raw = block.get("expiry")
-    try:
-        expiry = datetime.fromisoformat(str(raw).replace("Z", "+00:00")) if raw else None
-    except ValueError:
-        expiry = None
-    if expiry is not None and expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=UTC)
+    expiry = parse_time(block.get("expiry"))
     if expiry is None or expiry > datetime.now(UTC):
         until = f" until {expiry.astimezone(UTC):%Y-%m-%d %H:%M} UTC" if expiry else ""
         return f"valid{until}"

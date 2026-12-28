@@ -19,7 +19,7 @@ from mcp.types import TextContent
 from ..user_log import resolve_user_id
 from ..viya_client import logger
 from .catalog import CatalogResolver
-from .flows import extract
+from .flow_registry import extract
 from .policy import ALLOW, ANALYZE, BLOCK, NOTE, Decision, GateSettings, TableFacts, decide
 
 GATED_BY = "MCP_GOVERNANCE_PRIVACY"

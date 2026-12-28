@@ -219,7 +219,7 @@ that are not registered cannot OOM anything.
 Off (`MCP_GOVERNANCE_PRIVACY` empty, the default) the gate costs nothing: no
 middleware is installed and the catalog is never contacted. On, what a tool
 call pays depends on its class (the classes are in
-[`governance/flows.py`](../src/sas_mcp_server/governance/flows.py)). The
+[`governance/flow_registry.py`](../src/sas_mcp_server/governance/flow_registry.py)). The
 shares are from a replay of 4,316 logged tool calls:
 
 | Calls | Share | Added per call |

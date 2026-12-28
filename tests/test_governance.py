@@ -19,7 +19,8 @@ from sas_mcp_server import tools
 from sas_mcp_server.governance import install_governance
 from sas_mcp_server.governance.catalog import CatalogResolver, cas_resource_uri
 from sas_mcp_server.governance.fedsql import Unreadable, tables_read
-from sas_mcp_server.governance.flows import FLOWS, TableRef, extract
+from sas_mcp_server.governance.flow_registry import FLOWS, extract
+from sas_mcp_server.governance.flows import TableRef
 from sas_mcp_server.governance.middleware import GovernanceMiddleware
 from sas_mcp_server.governance.policy import (
     ALLOW,
@@ -251,7 +252,7 @@ async def _all_tool_names() -> set[str]:
 
 async def test_every_tool_has_a_data_flow_class():
     names = await _all_tool_names()
-    assert names - set(FLOWS) == set(), "add these tools to governance.flows"
+    assert names - set(FLOWS) == set(), "add these tools to governance.flow_registry"
     assert set(FLOWS) - names == set(), "these tools no longer exist"
 
 

@@ -46,6 +46,7 @@ from typing import Any
 
 import httpx
 
+from ..timestamps import parse_time
 from ..viya_client import filter_literal, logger, make_client
 from .flows import TableRef
 from .policy import Approval, ColumnFact, TableFacts
@@ -60,15 +61,6 @@ _RELATIONSHIP = "application/vnd.sas.metadata.instance.relationship+json"
 _TAGS = ("private", "sensitive", "candidate")
 _LOOKUP_TIMEOUT = 30.0
 _CACHE_SIZE = 2048
-
-
-def parse_time(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
 
 
 def _variants(name: str) -> list[str]:

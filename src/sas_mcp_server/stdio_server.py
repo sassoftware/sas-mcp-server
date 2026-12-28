@@ -61,6 +61,7 @@ from .helpers.telemetry_helpers import server_version
 from .http_debug import install_http_debug
 from .prompts import register_prompts
 from .telemetry import install_telemetry
+from .timestamps import parse_time
 from .token_info import set_token_renewer
 from .tool_rename import install_tool_rename
 from .tools import TOOL_TIERS, register_tools
@@ -148,15 +149,9 @@ def _token_expired(creds: dict, skew_seconds: int = TOKEN_EXPIRY_SKEW) -> bool:
     A missing or unparseable ``expiry`` is treated as *not* expired, so caches
     that never recorded one keep working exactly as before.
     """
-    raw = creds.get("expiry")
-    if not raw:
+    expiry = parse_time(creds.get("expiry"))
+    if expiry is None:
         return False
-    try:
-        expiry = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=UTC)
     return datetime.now(UTC) >= expiry - timedelta(seconds=skew_seconds)
 
 
