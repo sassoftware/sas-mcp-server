@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.0] - 2026-12-09
+
+### Added
+- **Catalog privacy gate** (`MCP_GOVERNANCE_PRIVACY`, off by default) (#88). Before a tool reads a table, the server checks the table in SAS Data Governance: each column's privacy tag (private, sensitive, candidate; the admin picks which count), whether the table has been analysed, and whether a data steward approved it. Tagged data can be refused, allowed only with a valid approval, or allowed with a note (`MCP_GOVERNANCE_ON_FLAGGED`). Unanalysed data can be refused, refused while the server starts the catalog's analysis, or allowed with a note (`MCP_GOVERNANCE_ON_UNANALYZED`, `MCP_GOVERNANCE_ANALYZE_LIMIT`). The approved review statuses are a list, and every other status (review, flagged, warning) counts as not approved (`MCP_GOVERNANCE_APPROVED_STATUS`). A column type a steward set by hand replaces the analysis's tag, as the UI shows it. By default an approval stops counting when a column gets a tag after it, from a new analysis or a type set by hand, so a new analysis that changes nothing keeps it (`MCP_GOVERNANCE_APPROVAL_VALID`, `MCP_GOVERNANCE_APPROVAL_MAX_AGE_DAYS`). Data the gate can't identify yet (SAS code, job logs, files, exported reports, WORK tables) and catalog errors have their own settings (`MCP_GOVERNANCE_ON_UNKNOWN`, `MCP_GOVERNANCE_ON_ERROR`). Each table is decided on its own and the strictest outcome wins. A refusal names the tables, reasons and tagged columns, with a link to each table in SAS Data Governance. `MCP_GOVERNANCE_MODE=audit` logs every decision and refuses nothing. Lookups use the caller's own token and are cached per user and table for `MCP_GOVERNANCE_CACHE_SECONDS` (default 300). [deploy/SCALING.md](deploy/SCALING.md#the-catalog-privacy-gate) has the measured cost. Every tool is classed by how data flows through it, and a test fails when a new tool has no class. `query_data` is checked by the tables its FedSQL reads, report operations by the CAS tables they bind. Off, nothing changes: no middleware is installed and the catalog is never contacted. The configuration builder and `.env.sample` cover the settings.
+
 ## [1.25.1] - 2026-12-04
 
 ### Fixed

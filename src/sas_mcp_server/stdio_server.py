@@ -56,10 +56,12 @@ from mcp.server.runner import serve_loop
 from .config import AUTH_ENABLED, CLIENT_ID, SERVER_NAME, SSL_VERIFY, VIYA_ENDPOINT
 from .credentials_store import endpoint_keys, load_blocks, normalize_endpoint, update_block
 from .exceptions import AuthenticationError
+from .governance import install_governance
 from .helpers.telemetry_helpers import server_version
 from .http_debug import install_http_debug
 from .prompts import register_prompts
 from .telemetry import install_telemetry
+from .timestamps import parse_time
 from .token_info import set_token_renewer
 from .tool_rename import install_tool_rename
 from .tools import TOOL_TIERS, register_tools
@@ -147,15 +149,9 @@ def _token_expired(creds: dict, skew_seconds: int = TOKEN_EXPIRY_SKEW) -> bool:
     A missing or unparseable ``expiry`` is treated as *not* expired, so caches
     that never recorded one keep working exactly as before.
     """
-    raw = creds.get("expiry")
-    if not raw:
+    expiry = parse_time(creds.get("expiry"))
+    if expiry is None:
         return False
-    try:
-        expiry = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=UTC)
     return datetime.now(UTC) >= expiry - timedelta(seconds=skew_seconds)
 
 
@@ -509,11 +505,14 @@ if AUTH_ENABLED:
 # call under a public name is translated back before anything else sees it.
 _tool_rename = install_tool_rename(mcp)
 # Each tool call logs the Viya user it runs as (see user_log).
-register_tools(mcp, install_user_log(mcp, _stdio_get_token))
+_tool_token = install_user_log(mcp, _stdio_get_token)
+register_tools(mcp, _tool_token)
 if _tool_rename is not None:
     _tool_rename.bind(TOOL_TIERS)
 # Opt-in telemetry (no-op unless COLLECTION_MODE is enabled).
 install_telemetry(mcp, "stdio")
+# Opt-in catalog privacy gate (no-op unless MCP_GOVERNANCE_PRIVACY is set).
+install_governance(mcp, _tool_token)
 install_http_debug()
 register_prompts(mcp)
 
