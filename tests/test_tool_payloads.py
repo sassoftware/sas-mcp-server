@@ -2591,7 +2591,7 @@ async def test_execute_sas_code_request(mcp_server_with_mock_client):
         async with Client(mcp) as client:
             result = await client.call_tool("execute_sas_code", {"sas_code": "data test; x=1; run;"})
 
-        mock_run.assert_called_once_with("data test; x=1; run;", "1", "test-token", html_results=True)
+        mock_run.assert_called_once_with("data test; x=1; run;", "1", "test-token", html_results=True, workspace=None)
         assert result.data == {
             "snippet_id": "1",
             "state": "completed",
@@ -2616,7 +2616,7 @@ async def test_execute_sas_code_fresh_session_resets_first(mcp_server_with_mock_
             )
         mock_reset.assert_awaited_once()
         assert mock_reset.await_args[0][0] == "CLIENT"
-        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=True)
+        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=True, workspace=None)
 
 
 async def test_execute_sas_code_html_results_can_be_turned_off(mcp_server_with_mock_client):
@@ -2629,7 +2629,7 @@ async def test_execute_sas_code_html_results_can_be_turned_off(mcp_server_with_m
             await client.call_tool("execute_sas_code", {"sas_code": "data _null_; run;", "html_results": False})
         assert tools["execute_sas_code"].input_schema["properties"]["html_results"]["default"] is True
         assert "html_results" not in tools["execute_sas_code"].input_schema.get("required", [])
-        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=False)
+        mock_run.assert_called_once_with("data _null_; run;", "1", "test-token", html_results=False, workspace=None)
 
 
 async def test_execute_sas_code_default_keeps_session(mcp_server_with_mock_client):
@@ -2641,6 +2641,29 @@ async def test_execute_sas_code_default_keeps_session(mcp_server_with_mock_clien
         async with Client(mcp) as client:
             await client.call_tool("execute_sas_code", {"sas_code": "data _null_; run;"})
         mock_reset.assert_not_awaited()
+
+
+async def test_execute_sas_code_passes_workspace(mcp_server_with_mock_client):
+    """workspace reaches both the reset of fresh_session and the run."""
+    mcp, _ = mcp_server_with_mock_client
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value="CLIENT")
+    cm.__aexit__ = AsyncMock(return_value=False)
+    with patch("sas_mcp_server.tools.compute.run_one_snippet") as mock_run, \
+         patch("sas_mcp_server.tools.compute.reset_cached_session", new_callable=AsyncMock) as mock_reset, \
+         patch("sas_mcp_server.tools.compute.make_client", return_value=cm):
+        mock_run.return_value = {"snippet_id": "1", "state": "completed", "log": "", "listing": ""}
+        async with Client(mcp) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+            await client.call_tool(
+                "execute_sas_code",
+                {"sas_code": "data _null_; run;", "fresh_session": True, "workspace": "studyA"},
+            )
+        assert "workspace" not in tools["execute_sas_code"].input_schema.get("required", [])
+        assert mock_reset.await_args[0][3] == "studyA"
+        mock_run.assert_called_once_with(
+            "data _null_; run;", "1", "test-token", html_results=True, workspace="studyA"
+        )
 
 
 # -----------------------------------------------------------------------
@@ -3688,6 +3711,62 @@ async def test_catalog_download_table_profile_missing_identifier(
     mock_client.get.assert_not_called()
 
 
+_COMPUTE_READ_CALLS = {
+    "list_compute_libraries": {},
+    "list_compute_tables": {"library_name": "WORK"},
+    "list_compute_columns": {"library_name": "WORK", "table_name": "T"},
+    "get_compute_table_data": {"library_name": "WORK", "table_name": "T"},
+    "query_data": {"query": "select * from WORK.T", "target": "compute"},
+}
+
+
+@pytest.mark.parametrize(("tool", "args"), _COMPUTE_READ_CALLS.items())
+async def test_compute_read_tools_use_the_workspace_session(mcp_server_with_mock_client, tool, args):
+    """A label reads that workspace's session, and no label the default one."""
+    from sas_mcp_server.viya_utils import clear_session_cache
+
+    clear_session_cache()
+    mcp, mock_client = mcp_server_with_mock_client
+    _stub_compute_session(mock_client)
+    context = "SAS Job Execution compute context"
+
+    async def create_session(url, **kwargs):
+        # The session id is its name, so a request path shows which session it read.
+        return _make_mock_response({"id": kwargs["json"]["name"]}, status_code=201)
+
+    mock_client.post.side_effect = create_session
+    submit = AsyncMock(return_value="JOB1")
+    paged = AsyncMock(return_value=([], 0))
+    with patch("sas_mcp_server.tools.discovery.submit_job", submit), \
+         patch("sas_mcp_server.tools.discovery.wait_job", AsyncMock(return_value=("completed", "", ""))), \
+         patch("sas_mcp_server.tools.discovery.get_paged_items", paged):
+        async with Client(mcp) as client:
+            for workspace, session in (("studyA", "sas-mcp-ws-studya"), (None, "sas-mcp-shared")):
+                submit.reset_mock()
+                paged.reset_mock()
+                label = {"workspace": workspace} if workspace else {}
+                await client.call_tool(tool, {"compute_context_name": context, **args, **label})
+
+                paths = [c.args[0] for c in paged.await_args_list]
+                assert paths
+                assert all(p.startswith(f"/compute/sessions/{session}/data") for p in paths)
+                assert {c.args[1] for c in submit.await_args_list} <= {session}
+                assert bool(submit.await_args_list) == (tool == "query_data")
+    clear_session_cache()
+
+
+async def test_every_tool_with_a_compute_context_takes_a_workspace(mcp_server_with_mock_client):
+    """A compute tool without ``workspace`` would silently read the default session."""
+    mcp, _ = mcp_server_with_mock_client
+    async with Client(mcp) as client:
+        schemas = {t.name: t.input_schema for t in await client.list_tools()}
+    compute = {n: s for n, s in schemas.items() if "compute_context_name" in s["properties"]}
+    assert set(_COMPUTE_READ_CALLS) <= set(compute)
+    for name, schema in compute.items():
+        assert "workspace" in schema["properties"], name
+        assert "workspace" not in schema.get("required", []), name
+
+
 async def test_catalog_download_table_profile_invalid_level(
     mcp_server_with_mock_client,
 ):
@@ -3958,6 +4037,27 @@ async def test_workbench_execute_sas_code_accepts_code_for_sas_code():
         async with Client(mcp) as client:
             await client.call_tool("execute_sas_code", {"code": "data alias; run;"})
     assert run.call_args[0][0] == "data alias; run;"
+
+
+async def test_workbench_execute_sas_code_passes_workspace():
+    """The Workbench tier's execute_sas_code runs in the named workspace's session."""
+    from fastmcp import FastMCP
+
+    from sas_mcp_server.tools import register_tools
+
+    mcp = FastMCP("workbench")
+
+    async def get_token(ctx):
+        return "t"
+
+    register_tools(mcp, get_token, tiers="8")
+    run = AsyncMock(return_value={"snippet_id": "1", "state": "completed", "log": "", "listing": ""})
+    with patch("sas_mcp_server.tools.workbench.run_one_snippet", run):
+        async with Client(mcp) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+            await client.call_tool("execute_sas_code", {"sas_code": "data _null_; run;", "workspace": "studyB"})
+    assert "workspace" not in tools["execute_sas_code"].input_schema.get("required", [])
+    run.assert_awaited_once_with("data _null_; run;", "1", "t", html_results=True, workspace="studyB")
 
 
 async def test_sas_code_and_code_together_are_refused(mcp_server_with_mock_client):

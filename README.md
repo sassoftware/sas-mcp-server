@@ -129,7 +129,7 @@ The server validates the token against Viya's JWKS and uses it upstream as-is, b
 
 If your Viya APIs are intentionally exposed without auth (for example, a local/dev Compute API endpoint), set `VIYA_AUTH=false` to bypass all SASLogon/OAuth flows in both HTTP and stdio modes. In this mode the server sends upstream requests without an `Authorization` header.
 
-If your compute deployment does not expose `/compute/contexts` and only supports a fixed session, set `COMPUTE_SESSION_ID=<session_id>`. The compute tools will use that session directly instead of creating context-backed sessions.
+If your compute deployment does not expose `/compute/contexts` and only supports a fixed session, set `COMPUTE_SESSION_ID=<session_id>`. The compute tools will use that session directly instead of creating context-backed sessions. There is then only one session, so a call that passes `workspace` is refused; leave it out.
 
 ### Choosing a deployment mode
 
@@ -272,10 +272,10 @@ A view's own controls call other tools (the Results tab reads the page through `
 The headings below match the numbered **tiers** above, so `MCP_TIERS` maps directly to the tools you expose (e.g. `MCP_TIERS=0-3` gives Tiers 0–3).
 
 #### Tier 0 — Compute Contexts & Code Execution
-- **execute_sas_code**: Execute SAS code snippets and retrieve execution results (log and listing output), plus a link to the [HTML results](#html-results) unless `html_results=false`. Runs in a reusable, per-user compute session that is kept warm across calls, so SAS state (WORK tables, macro variables, assigned librefs) persists between successive calls — use **reset_compute_session** to start fresh. The code goes in `sas_code`; `code` is accepted too, here and in `submit_batch_job`, because agents reach for it. The session runs one job at a time, so a long job blocks the next call; `submit_batch_job` runs in a session of its own. Its memory is capped by the deployment's compute pod, and a PROC SQL join or hash object can exhaust it where a sorted DATA step MERGE does not.
+- **execute_sas_code**: Execute SAS code snippets and retrieve execution results (log and listing output), plus a link to the [HTML results](#html-results) unless `html_results=false`. Runs in a reusable, per-user compute session that is kept warm across calls, so SAS state (WORK tables, macro variables, assigned librefs) persists between successive calls — use **reset_compute_session** to start fresh. The code goes in `sas_code`; `code` is accepted too, here and in `submit_batch_job`, because agents reach for it. The session runs one job at a time, so a long job blocks the next call; `submit_batch_job` runs in a session of its own. Its memory is capped by the deployment's compute pod, and a PROC SQL join or hash object can exhaust it where a sorted DATA step MERGE does not. Pass `workspace` (e.g. `studyA`) to run in a session of that name: calls with different workspaces never share SAS state, which keeps apart the work of several chats or several studies of one user.
 - **list_compute_contexts**: List available compute contexts
 - **server_status**: Name the SAS Viya endpoint this server talks to, the environment profile that started it (`MCP_PROFILE`), the user its token belongs to, when the token expires and whether the server can renew it, and the result of the [expected-host check](#expected-host-check). It returns no secrets. Read-only, so it works when the check refuses writes, and registered with every tier selection, so `MCP_TIERS` cannot leave it out
-- **reset_compute_session**: Delete the cached compute session for a context, discarding its SAS state and forcing a fresh session on the next call
+- **reset_compute_session**: Delete the cached compute session for a context, discarding its SAS state and forcing a fresh session on the next call. With `workspace`, only that workspace's session is reset
 - **list_compute_sessions**: List your own compute sessions, with each one's state, the compute context it was started from, and whether this server keeps it warm for `execute_sas_code`. With `all_users=true` it lists every session SAS Viya lets the caller see, which includes other users' sessions only for an administrator.
 - **delete_compute_session**: End one of your compute sessions and whatever runs in it, a batch job included. Another user's session is refused unless the call passes `all_users=true`. Viya reports `pending` while the session finishes its current work.
 
@@ -299,10 +299,10 @@ The headings below match the numbered **tiers** above, so `MCP_TIERS` maps direc
 - **get_castable_info**: Get table metadata (row count, columns, size)
 - **get_castable_columns**: Get column names, types, labels, formats
 - **get_castable_data**: Fetch sample rows from a CAS table
-- **query_data**: Run a FedSQL `SELECT` against CAS or compute data and get the rows back — one SQL surface over both storage tiers. Pick the tier with `target` (`cas` for `caslib.table`, `compute` for `libref.table`); joins, subqueries, aggregation, and `UNION` all work, and the row cap is applied server-side by the tool (a `LIMIT` you write is ignored, since a malformed one is silently discarded by CAS). Optionally returns the query as `CREATE VIEW` text for you to run yourself. Reads only: writes are refused pre-flight, and SAS macro triggers (`%`/`&`) are rejected because the macro processor would expand them outside SQL. Note the two tiers cannot be joined in one statement.
+- **query_data**: Run a FedSQL `SELECT` against CAS or compute data and get the rows back — one SQL surface over both storage tiers. Pick the tier with `target` (`cas` for `caslib.table`, `compute` for `libref.table`); joins, subqueries, aggregation, and `UNION` all work, and the row cap is applied server-side by the tool (a `LIMIT` you write is ignored, since a malformed one is silently discarded by CAS). Optionally returns the query as `CREATE VIEW` text for you to run yourself. With `target='compute'`, pass the `workspace` the tables were created in. Reads only: writes are refused pre-flight, and SAS macro triggers (`%`/`&`) are rejected because the macro processor would expand them outside SQL. Note the two tiers cannot be joined in one statement.
 
 *Compute libraries (SAS/Compute, within a compute context):*
-- **list_compute_libraries**: List the SAS libraries (librefs) assigned in a compute context
+- **list_compute_libraries**: List the SAS libraries (librefs) assigned in a compute context. This and the next three tools read one compute session: pass the `workspace` given to `execute_sas_code` to read that one, or leave it out for the default session
 - **list_compute_tables**: List the tables in a SAS library within a compute context
 - **list_compute_columns**: List the columns of a table in a SAS library
 - **get_compute_table_data**: Fetch a page of rows from a table in a SAS library, values formatted as SAS displays them — the compute-tier counterpart of `get_castable_data`
@@ -393,7 +393,7 @@ Rule sets and decision flows are always stored in a SAS Content folder. The crea
 - **activate_lookup_table**: Make a version the active one and wait for the publish to settle (`active`, `running` or `failed` with the reason); an earlier version (a rollback) or one whose activation failed is activated as a new version with its entries; `republish` copies the active version to MAS and CAS again
 
 #### Tier 8 — Workbench (Execute Code Only)
-- **execute_sas_code**: Execute SAS code snippets and retrieve execution results (log and listing output), plus a link to the [HTML results](#html-results) unless `html_results=false`. Runs in a reusable compute session that is kept warm across calls, so SAS state (WORK tables, macro variables, assigned librefs) persists between successive calls
+- **execute_sas_code**: Execute SAS code snippets and retrieve execution results (log and listing output), plus a link to the [HTML results](#html-results) unless `html_results=false`. Runs in a reusable compute session that is kept warm across calls, so SAS state (WORK tables, macro variables, assigned librefs) persists between successive calls. Pass `workspace` (e.g. `studyA`) to run in a session of that name, kept apart from the other workspaces
 
 #### Tier 9 — Business Glossary (SAS Data Governance)
 

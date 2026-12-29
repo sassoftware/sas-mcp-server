@@ -126,19 +126,19 @@ def make_session_helpers(get_token: Callable[[Context], Awaitable[str]]):
 
     @asynccontextmanager
     async def compute_tool_session(
-        name: str, ctx: Context, context_name: str
+        name: str, ctx: Context, context_name: str, workspace: str | None = None
     ) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
         """Like :func:`viya_session` but also resolves the cached compute session.
 
         Yields ``(client, session_id)`` where *session_id* is the reusable
-        per-user compute session for *context_name* — created on first use and
-        reused (not torn down) on later calls. Use ``reset_compute_session`` to
-        discard it.
+        per-user compute session for *context_name* and *workspace* (the default
+        session when ``None``) — created on first use and reused (not torn down)
+        on later calls. Use ``reset_compute_session`` to discard it.
         """
         logger.info("--- TOOL USED: %s ---", name)
         token = await get_token(ctx)
         async with make_client(token) as client:
-            session_id = await get_cached_session(client, context_name, token)
+            session_id = await get_cached_session(client, context_name, token, workspace)
             yield client, session_id
 
     return viya_session, compute_tool_session

@@ -16,8 +16,21 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
     """Register Tier 8 (Workbench) tools on *mcp*."""
 
     @mcp.tool()
-    async def execute_sas_code(sas_code: SasCode, ctx: Context, html_results: bool = True) -> dict[str, str]:
+    async def execute_sas_code(
+        sas_code: SasCode, ctx: Context, html_results: bool = True, workspace: str | None = None
+    ) -> dict[str, str]:
         """Execute SAS code in a reusable Viya compute session.
+
+        SAS state — WORK tables, macro variables, assigned librefs and
+        options — persists between calls in the same session. Keep separate
+        pieces of work apart with ``workspace``: calls that pass the same
+        label share one session, and calls with different labels (or none)
+        never see each other's state. The person may be working in other
+        chats at the same time, and without a label all of them share one
+        session, so a libref one chat assigns can redirect another chat's
+        output. Pass a short label for the piece of work (e.g. ``studyA``,
+        ``studyB``) and use the same label for every call that belongs to it.
+        Still assign every libref a call writes to in that same call.
 
         Limits of the session:
 
@@ -40,6 +53,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 ``;*';*";*/;run;quit;`` so that an unterminated statement or
                 quote cannot swallow the close; neither appears in the log.
                 Pass False to submit the code exactly as given.
+            workspace: Optional label (1-32 letters, digits, ``_``, ``.`` or
+                ``-``; case is ignored) naming the session to run in. Omit it
+                to use the default session.
 
         Returns:
             A dictionary of string fields describing the executed job:
@@ -59,4 +75,4 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         """
         logger.info("--- TOOL USED: execute_sas_code ---")
         token = await get_token(ctx)
-        return await run_one_snippet(sas_code, "1", token, html_results=html_results)
+        return await run_one_snippet(sas_code, "1", token, html_results=html_results, workspace=workspace)

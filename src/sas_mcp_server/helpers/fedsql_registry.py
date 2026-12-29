@@ -106,7 +106,8 @@ ERROR_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "table_not_found",
         "Table {0} was not found. Check the qualifier: on target='cas' tables are "
         "caslib.table (list_castables); on target='compute' they are libref.table "
-        "(list_compute_tables). Session-scoped tables vanish with their session.",
+        "(list_compute_tables). Session-scoped tables vanish with their session, and a "
+        "table created with a workspace is found only when the query passes the same one.",
     ),
     (
         re.compile(r"BASE driver, schema name (\w+) was not found", re.I),
