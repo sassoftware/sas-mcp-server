@@ -577,19 +577,26 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         limit: int = 50,
         start: int = 0,
         filter_name: str | None = None,
+        workspace: str | None = None,
     ) -> list[dict[str, Any]]:
         """List the SAS libraries (librefs) assigned in a compute context.
 
         Runs in the reusable per-user compute session for the context, so it
-        also sees libraries created by prior ``execute_sas_code`` calls.
+        also sees libraries created by prior ``execute_sas_code`` calls that
+        passed the same ``workspace`` (or none).
 
         Args:
             compute_context_name: Name of the compute context (see list_compute_contexts).
             limit: Maximum number of libraries to return (default 50).
             start: Offset of the first library to return (default 0).
             filter_name: Optional name filter (substring match).
+            workspace: The ``workspace`` label given to the ``execute_sas_code``
+                calls whose tables or librefs to read. Omit it to read the
+                default session.
         """
-        async with compute_tool_session("list_compute_libraries", ctx, compute_context_name) as (client, session_id):
+        async with compute_tool_session(
+            "list_compute_libraries", ctx, compute_context_name, workspace
+        ) as (client, session_id):
             filters = contains_filter(filter_name)
             items, _ = await get_paged_items(
                 f"/compute/sessions/{session_id}/data",
@@ -608,12 +615,13 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         limit: int = 50,
         start: int = 0,
         filter_name: str | None = None,
+        workspace: str | None = None,
     ) -> list[dict[str, Any]]:
         """List the tables in a SAS library within a compute context.
 
         These are SAS/Compute tables (e.g. WORK or an assigned libref), distinct
         from in-memory CAS tables (see list_castables). Runs in the reusable
-        per-user compute session for the context.
+        per-user compute session for the context and ``workspace``.
 
         Args:
             compute_context_name: Name of the compute context (see list_compute_contexts).
@@ -621,8 +629,13 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             limit: Maximum number of tables to return (default 50).
             start: Offset of the first table to return (default 0).
             filter_name: Optional name filter (substring match).
+            workspace: The ``workspace`` label given to the ``execute_sas_code``
+                calls whose tables or librefs to read. Omit it to read the
+                default session.
         """
-        async with compute_tool_session("list_compute_tables", ctx, compute_context_name) as (client, session_id):
+        async with compute_tool_session(
+            "list_compute_tables", ctx, compute_context_name, workspace
+        ) as (client, session_id):
             filters = contains_filter(filter_name)
             items, _ = await get_paged_items(
                 f"/compute/sessions/{session_id}/data/{library_name}",
@@ -642,10 +655,12 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         limit: int = 50,
         start: int = 0,
         filter_name: str | None = None,
+        workspace: str | None = None,
     ) -> list[dict[str, Any]]:
         """List the columns of a table in a SAS library within a compute context.
 
-        Runs in the reusable per-user compute session for the context.
+        Runs in the reusable per-user compute session for the context and
+        ``workspace``.
 
         Args:
             compute_context_name: Name of the compute context (see list_compute_contexts).
@@ -654,8 +669,13 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             limit: Maximum number of columns to return (default 50).
             start: Offset of the first column to return (default 0).
             filter_name: Optional name filter (substring match).
+            workspace: The ``workspace`` label given to the ``execute_sas_code``
+                calls whose tables or librefs to read. Omit it to read the
+                default session.
         """
-        async with compute_tool_session("list_compute_columns", ctx, compute_context_name) as (client, session_id):
+        async with compute_tool_session(
+            "list_compute_columns", ctx, compute_context_name, workspace
+        ) as (client, session_id):
             filters = contains_filter(filter_name)
             items, _ = await get_paged_items(
                 f"/compute/sessions/{session_id}/data/{library_name}/{table_name}/columns",
@@ -866,6 +886,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         ctx: Context,
         limit: int = 100,
         start: int = 0,
+        workspace: str | None = None,
     ) -> dict[str, Any]:
         """Fetch rows from a table in a SAS library, with column names.
 
@@ -878,7 +899,8 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         a WHERE clause, or a join.
 
         Runs in the reusable per-user compute session for the context, so
-        WORK tables from earlier ``execute_sas_code`` calls are visible.
+        WORK tables from earlier ``execute_sas_code`` calls that passed the same
+        ``workspace`` (or none) are visible.
 
         Args:
             compute_context_name: Name of the compute context (see list_compute_contexts).
@@ -886,6 +908,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             table_name: The table within the library.
             limit: Maximum rows to return (default 100).
             start: Row offset for paging (default 0).
+            workspace: The ``workspace`` label given to the ``execute_sas_code``
+                calls whose tables or librefs to read. Omit it to read the
+                default session.
 
         Returns:
             ``{columns, rows, count, start, limit, truncated, column_types}`` —
@@ -894,7 +919,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             true when rows exist beyond this page.
         """
         base = f"/compute/sessions/{{sid}}/data/{library_name}/{table_name}"
-        async with compute_tool_session("get_compute_table_data", ctx, compute_context_name) as (
+        async with compute_tool_session("get_compute_table_data", ctx, compute_context_name, workspace) as (
             client,
             session_id,
         ):
@@ -928,6 +953,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         start: int = 0,
         create_view_name: str = "",
         compute_context_name: str = "",
+        workspace: str | None = None,
     ) -> dict[str, Any]:
         """Run a FedSQL SELECT against CAS or compute data and return the rows.
 
@@ -943,7 +969,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         * ``target='cas'`` (default) — qualify as ``caslib.table``
           (e.g. ``Public.HMEQ``); see list_caslibs / list_castables.
         * ``target='compute'`` — qualify as ``libref.table`` (e.g. ``WORK.SALES``);
-          see list_compute_libraries / list_compute_tables. **Concatenated
+          see list_compute_libraries / list_compute_tables. Pass the
+          ``workspace`` of the ``execute_sas_code`` calls that created the
+          table; without it the default session is read. **Concatenated
           librefs — several directories under one name, which is what SASHELP
           and MAPS are — are invisible to FedSQL**, because its BASE driver maps
           one schema to one directory. Copy such a table into WORK first
@@ -972,6 +1000,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 returned for you to run yourself, never executed here.
             compute_context_name: Compute context to run in; defaults to the
                 server's configured execution context.
+            workspace: The ``workspace`` label given to ``execute_sas_code``,
+                naming the session to run in. Omit it to use the default
+                session. With ``target='cas'`` it does not change which tables
+                are visible.
 
         Returns:
             ``{columns, rows, count, start, limit, truncated, column_types}`` on
@@ -996,7 +1028,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             query, target=target, limit=limit, start=start, uid=uid
         )
         context_name = compute_context_name or CONTEXT_NAME
-        async with compute_tool_session("query_data", ctx, context_name) as (client, session_id):
+        async with compute_tool_session("query_data", ctx, context_name, workspace) as (client, session_id):
             job_id = await submit_job(client, session_id, code)
             # poll=0.5: the 2s default dominates the ~0.6s a small query takes.
             state, log, _ = await wait_job(client, session_id, job_id, poll=0.5)

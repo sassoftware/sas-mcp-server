@@ -281,8 +281,9 @@ def _check_fixed_session_workspace(workspace: str) -> None:
     """
     if COMPUTE_SESSION_ID and workspace:
         raise ValueError(
-            "COMPUTE_SESSION_ID is configured, so every call runs in that one fixed session; "
-            f"a separate session for workspace {workspace!r} cannot be created."
+            f"Workspace {workspace!r} is not available: COMPUTE_SESSION_ID is configured, so every "
+            "call runs in one fixed session that all callers share. Omit workspace and call again; "
+            "WORK tables, macro variables and librefs are then shared with other work."
         )
 
 

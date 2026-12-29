@@ -3711,6 +3711,62 @@ async def test_catalog_download_table_profile_missing_identifier(
     mock_client.get.assert_not_called()
 
 
+_COMPUTE_READ_CALLS = {
+    "list_compute_libraries": {},
+    "list_compute_tables": {"library_name": "WORK"},
+    "list_compute_columns": {"library_name": "WORK", "table_name": "T"},
+    "get_compute_table_data": {"library_name": "WORK", "table_name": "T"},
+    "query_data": {"query": "select * from WORK.T", "target": "compute"},
+}
+
+
+@pytest.mark.parametrize(("tool", "args"), _COMPUTE_READ_CALLS.items())
+async def test_compute_read_tools_use_the_workspace_session(mcp_server_with_mock_client, tool, args):
+    """A label reads that workspace's session, and no label the default one."""
+    from sas_mcp_server.viya_utils import clear_session_cache
+
+    clear_session_cache()
+    mcp, mock_client = mcp_server_with_mock_client
+    _stub_compute_session(mock_client)
+    context = "SAS Job Execution compute context"
+
+    async def create_session(url, **kwargs):
+        # The session id is its name, so a request path shows which session it read.
+        return _make_mock_response({"id": kwargs["json"]["name"]}, status_code=201)
+
+    mock_client.post.side_effect = create_session
+    submit = AsyncMock(return_value="JOB1")
+    paged = AsyncMock(return_value=([], 0))
+    with patch("sas_mcp_server.tools.discovery.submit_job", submit), \
+         patch("sas_mcp_server.tools.discovery.wait_job", AsyncMock(return_value=("completed", "", ""))), \
+         patch("sas_mcp_server.tools.discovery.get_paged_items", paged):
+        async with Client(mcp) as client:
+            for workspace, session in (("studyA", "sas-mcp-ws-studya"), (None, "sas-mcp-shared")):
+                submit.reset_mock()
+                paged.reset_mock()
+                label = {"workspace": workspace} if workspace else {}
+                await client.call_tool(tool, {"compute_context_name": context, **args, **label})
+
+                paths = [c.args[0] for c in paged.await_args_list]
+                assert paths
+                assert all(p.startswith(f"/compute/sessions/{session}/data") for p in paths)
+                assert {c.args[1] for c in submit.await_args_list} <= {session}
+                assert bool(submit.await_args_list) == (tool == "query_data")
+    clear_session_cache()
+
+
+async def test_every_tool_with_a_compute_context_takes_a_workspace(mcp_server_with_mock_client):
+    """A compute tool without ``workspace`` would silently read the default session."""
+    mcp, _ = mcp_server_with_mock_client
+    async with Client(mcp) as client:
+        schemas = {t.name: t.input_schema for t in await client.list_tools()}
+    compute = {n: s for n, s in schemas.items() if "compute_context_name" in s["properties"]}
+    assert set(_COMPUTE_READ_CALLS) <= set(compute)
+    for name, schema in compute.items():
+        assert "workspace" in schema["properties"], name
+        assert "workspace" not in schema.get("required", []), name
+
+
 async def test_catalog_download_table_profile_invalid_level(
     mcp_server_with_mock_client,
 ):

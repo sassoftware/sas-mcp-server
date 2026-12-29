@@ -106,8 +106,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         and without a label all of them share one session, so a libref one
         chat assigns can redirect another chat's output. Pass a short label
         for the piece of work (e.g. ``studyA``, ``studyB``) and use the same
-        label for every call that belongs to it. Still assign every libref a
-        call writes to in that same call.
+        label for every call that belongs to it, including the tools that
+        read from the session: ``list_compute_libraries``,
+        ``list_compute_tables``, ``list_compute_columns``,
+        ``get_compute_table_data`` and ``query_data``. Still assign every
+        libref a call writes to in that same call.
 
         Limits of the session:
 
@@ -302,14 +305,14 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
     ) -> dict[str, str]:
         """Reset (delete) the cached compute session for a compute context.
 
-        The server keeps one reusable SAS compute session per user and compute
-        context so repeat calls skip the slow session spin-up; SAS state (WORK
-        tables, macro variables, assigned librefs) therefore persists across
-        ``execute_sas_code`` and ``list_compute_*`` calls. Call this to discard
-        that state — the next compute tool call transparently creates a fresh
-        session. Only the session of the given ``workspace`` is reset; the
-        person's other workspaces, which other chats may be using, are left
-        alone.
+        The server keeps one reusable SAS compute session per user, compute
+        context and ``workspace`` so repeat calls skip the slow session
+        spin-up; SAS state (WORK tables, macro variables, assigned librefs)
+        therefore persists across ``execute_sas_code`` and ``list_compute_*``
+        calls. Call this to discard that state — the next compute tool call
+        transparently creates a fresh session. Only the session of the given
+        ``workspace`` is reset; the person's other workspaces, which other
+        chats may be using, are left alone.
 
         Args:
             compute_context_name: Compute context whose session to reset.

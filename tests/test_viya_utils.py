@@ -666,7 +666,7 @@ async def test_workspace_refused_in_fixed_session_mode(mock_env_vars):
     """With one fixed session, a named workspace cannot be honoured, so it is refused."""
     client = AsyncMock()
     with patch("sas_mcp_server.viya_utils.COMPUTE_SESSION_ID", "0001"):
-        with pytest.raises(ValueError, match="COMPUTE_SESSION_ID"):
+        with pytest.raises(ValueError, match="COMPUTE_SESSION_ID.*Omit workspace"):
             await get_cached_session(client, "Ctx", "tok-fixed", "studyA")
         with pytest.raises(ValueError, match="COMPUTE_SESSION_ID"):
             await reset_cached_session(client, "Ctx", "tok-fixed", "studyA")

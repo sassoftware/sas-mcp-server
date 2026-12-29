@@ -129,7 +129,7 @@ The server validates the token against Viya's JWKS and uses it upstream as-is, b
 
 If your Viya APIs are intentionally exposed without auth (for example, a local/dev Compute API endpoint), set `VIYA_AUTH=false` to bypass all SASLogon/OAuth flows in both HTTP and stdio modes. In this mode the server sends upstream requests without an `Authorization` header.
 
-If your compute deployment does not expose `/compute/contexts` and only supports a fixed session, set `COMPUTE_SESSION_ID=<session_id>`. The compute tools will use that session directly instead of creating context-backed sessions.
+If your compute deployment does not expose `/compute/contexts` and only supports a fixed session, set `COMPUTE_SESSION_ID=<session_id>`. The compute tools will use that session directly instead of creating context-backed sessions. There is then only one session, so a call that passes `workspace` is refused; leave it out.
 
 ### Choosing a deployment mode
 
@@ -299,10 +299,10 @@ The headings below match the numbered **tiers** above, so `MCP_TIERS` maps direc
 - **get_castable_info**: Get table metadata (row count, columns, size)
 - **get_castable_columns**: Get column names, types, labels, formats
 - **get_castable_data**: Fetch sample rows from a CAS table
-- **query_data**: Run a FedSQL `SELECT` against CAS or compute data and get the rows back — one SQL surface over both storage tiers. Pick the tier with `target` (`cas` for `caslib.table`, `compute` for `libref.table`); joins, subqueries, aggregation, and `UNION` all work, and the row cap is applied server-side by the tool (a `LIMIT` you write is ignored, since a malformed one is silently discarded by CAS). Optionally returns the query as `CREATE VIEW` text for you to run yourself. Reads only: writes are refused pre-flight, and SAS macro triggers (`%`/`&`) are rejected because the macro processor would expand them outside SQL. Note the two tiers cannot be joined in one statement.
+- **query_data**: Run a FedSQL `SELECT` against CAS or compute data and get the rows back — one SQL surface over both storage tiers. Pick the tier with `target` (`cas` for `caslib.table`, `compute` for `libref.table`); joins, subqueries, aggregation, and `UNION` all work, and the row cap is applied server-side by the tool (a `LIMIT` you write is ignored, since a malformed one is silently discarded by CAS). Optionally returns the query as `CREATE VIEW` text for you to run yourself. With `target='compute'`, pass the `workspace` the tables were created in. Reads only: writes are refused pre-flight, and SAS macro triggers (`%`/`&`) are rejected because the macro processor would expand them outside SQL. Note the two tiers cannot be joined in one statement.
 
 *Compute libraries (SAS/Compute, within a compute context):*
-- **list_compute_libraries**: List the SAS libraries (librefs) assigned in a compute context
+- **list_compute_libraries**: List the SAS libraries (librefs) assigned in a compute context. This and the next three tools read one compute session: pass the `workspace` given to `execute_sas_code` to read that one, or leave it out for the default session
 - **list_compute_tables**: List the tables in a SAS library within a compute context
 - **list_compute_columns**: List the columns of a table in a SAS library
 - **get_compute_table_data**: Fetch a page of rows from a table in a SAS library, values formatted as SAS displays them — the compute-tier counterpart of `get_castable_data`

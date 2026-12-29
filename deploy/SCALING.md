@@ -76,10 +76,13 @@ calls `tools/list` once per session and is then idle between human turns.
 
 ---
 
-## The real cost: one Viya compute session per user
+## The real cost: one Viya compute session per user and workspace
 
-`viya_utils._ComputeSessionCache` keys sessions on the JWT `sub` claim, so the
-mapping is one warm compute session **per distinct user**, per compute context.
+`viya_utils._ComputeSessionCache` keys sessions on the JWT `sub` claim, the
+compute context and the `workspace` label a call passes. The mapping is one warm
+compute session **per distinct user**, per compute context, **plus one for each
+workspace** that user's agents name. The `execute_sas_code` description asks
+agents to pass a label per piece of work, so expect more than one per user.
 On this cluster each session is a `sas-compute-server-*` pod:
 
 ```
@@ -89,13 +92,14 @@ limits:    cpu 2 + 2           = 4 CPU
            memory 2Gi + 4Gi    = 6Gi
 ```
 
-**There is no TTL or eviction in the MCP cache.** It holds a session per user
-until Viya's own inactivity timeout reaps it, at which point the next call finds
-the session dead (`_session_is_alive`) and transparently creates a new one. That
-is self-healing, and it means the sizing input is not "concurrent users" but:
+**There is no TTL or eviction in the MCP cache, and no limit on the number of
+workspaces a user can open.** It holds each session until Viya's own inactivity
+timeout reaps it, at which point the next call finds the session dead
+(`_session_is_alive`) and transparently creates a new one. That is self-healing,
+and it means the sizing input is not "concurrent users" but:
 
 > **Peak sessions ≈ distinct users active within the Viya compute-session idle
-> timeout window.**
+> timeout window × the workspaces each of them used in that window.**
 
 That timeout is the single most powerful sizing lever you have, and it is set on
 the compute context, not in this repo. On a shared server a shorter idle timeout
@@ -110,13 +114,18 @@ directly reduces peak concurrent sessions — at the cost of more cold starts
 
 Multiply peak concurrent sessions by the per-session request:
 
-| Peak active users | Viya CPU (requests) | Viya memory (requests) |
+| Peak concurrent sessions | Viya CPU (requests) | Viya memory (requests) |
 |---|---|---|
 | 5 | 0.75 | ~2.7Gi |
 | 10 | 1.5 | ~5.4Gi |
 | 25 | 3.75 | ~13.4Gi |
 | 50 | 7.5 | ~26.9Gi |
 | 100 | 15 | ~53.7Gi |
+
+Twenty-five users with two workspaces each are 50 sessions, not 25. To see how
+many workspaces people really use, list the compute sessions as an administrator
+and count the names: `sas-mcp-shared` is a default session, `sas-mcp-ws-<label>`
+a workspace.
 
 Requests are what the scheduler reserves; *limits* are 4 CPU / 6Gi per session,
 so a few users running heavy SAS simultaneously can burst far above the request
